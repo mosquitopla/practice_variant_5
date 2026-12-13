@@ -1,8 +1,3 @@
-"""Система обліку замовлень друкарні.
-
-Етап 7: меню працює з базою даних SQLite (додавання та перегляд записів).
-"""
-
 import database
 import services
 
@@ -11,7 +6,27 @@ VARIANT_NUMBER = 5
 
 EXIT_CHOICE = 0
 
-# Функціональні пункти меню: (назва, функція(connection)). Нумерація починається з 1.
+# Підменю пункту 9: (назва, функція(connection)).
+DATA_MENU_ITEMS = [
+    ("Редагувати клієнта", services.edit_client),
+    ("Видалити клієнта", services.delete_client),
+    ("Редагувати замовлення (термін виконання)", services.edit_order),
+    ("Видалити замовлення", services.delete_order),
+    ("Редагувати позицію друку", services.edit_print_job),
+    ("Видалити позицію друку", services.delete_print_job),
+    ("Додати рядок прайсу", services.add_price_item),
+    ("Змінити ціну або назву в прайсі", services.edit_price_item),
+    ("Видалити рядок прайсу", services.delete_price_item),
+]
+
+
+def open_data_menu(connection) -> None:
+    """Пункт 9: відкриває підменю редагування та видалення."""
+    run_menu(connection, items=DATA_MENU_ITEMS, title="КЕРУВАННЯ ДАНИМИ",
+             exit_label="Назад у головне меню", nested=True)
+
+
+# Головне меню: (назва, функція(connection)). Нумерація починається з 1.
 MENU_ITEMS = [
     ("Додати клієнта", services.add_client),
     ("Показати список клієнтів", services.show_clients),
@@ -21,6 +36,7 @@ MENU_ITEMS = [
     ("Змінити статус замовлення", services.change_order_status),
     ("Знайти та переглянути замовлення", services.find_orders),
     ("Сформувати звіт", services.show_report),
+    ("Керування даними (редагування, видалення)", open_data_menu),
 ]
 
 
@@ -32,51 +48,63 @@ def print_header() -> None:
     print("Програму успішно запущено.")
 
 
-def print_menu() -> None:
+def print_menu(items, title: str = "ГОЛОВНЕ МЕНЮ", exit_label: str = "Вийти з програми") -> None:
     print()
-    print("---------------- ГОЛОВНЕ МЕНЮ ----------------")
-    for number, (title, _) in enumerate(MENU_ITEMS, start=1):
-        print(f"  {number}. {title}")
-    print(f"  {EXIT_CHOICE}. Вийти з програми")
+    print(f"---------- {title} ----------")
+    for number, (name, _) in enumerate(items, start=1):
+        print(f"  {number}. {name}")
+    print(f"  {EXIT_CHOICE}. {exit_label}")
     print("-" * 48)
 
 
-def read_choice(input_func=input):
+def read_choice(items, input_func=input):
     """Повертає номер пункту меню або None, якщо ввід некоректний."""
     raw = input_func("Ваш вибір: ").strip()
     if not raw:
         print("Помилка: порожній ввід. Введіть номер пункту меню.")
         return None
     if not (raw.isascii() and raw.isdecimal()):
-        print(f"Помилка: '{raw}' не є номером пункту. Введіть ціле число від 0 до {len(MENU_ITEMS)}.")
+        print(f"Помилка: '{raw}' не є номером пункту. Введіть ціле число від 0 до {len(items)}.")
         return None
     choice = int(raw)
-    if choice != EXIT_CHOICE and not 1 <= choice <= len(MENU_ITEMS):
-        print(f"Помилка: пункту {choice} немає в меню. Введіть число від 0 до {len(MENU_ITEMS)}.")
+    if choice != EXIT_CHOICE and not 1 <= choice <= len(items):
+        print(f"Помилка: пункту {choice} немає в меню. Введіть число від 0 до {len(items)}.")
         return None
     return choice
 
 
-def run_menu(connection, input_func=input) -> None:
-    """Головний цикл: показує меню, виконує вибраний пункт, повторюється до виходу."""
+def run_menu(connection, input_func=input, items=None, title: str = "ГОЛОВНЕ МЕНЮ",
+             exit_label: str = "Вийти з програми", nested: bool = False) -> None:
+    """Цикл меню: показує пункти, виконує вибраний, повторюється до виходу.
+
+    nested=True для підменю: кінець вводу (EOF) передається нагору, щоб
+    головне меню теж завершилося, а не просило ввід вдруге.
+    """
+    if items is None:
+        items = MENU_ITEMS
     while True:
-        print_menu()
+        print_menu(items, title, exit_label)
         try:
-            choice = read_choice(input_func)
+            choice = read_choice(items, input_func)
         except EOFError:
+            if nested:
+                raise
             print("\nВвід завершено. Вихід з програми.")
             return
         if choice is None:
             continue
         if choice == EXIT_CHOICE:
-            print("Дякуємо за роботу. До побачення!")
+            if not nested:
+                print("Дякуємо за роботу. До побачення!")
             return
 
-        _, action = MENU_ITEMS[choice - 1]
+        _, action = items[choice - 1]
         print()
         try:
             action(connection)
         except EOFError:
+            if nested:
+                raise
             print("\nВвід завершено. Вихід з програми.")
             return
         except Exception as error:  # програма не повинна аварійно завершуватися

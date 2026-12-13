@@ -1,3 +1,10 @@
+"""Моделі предметної області: Client, PriceItem, PrintJob, Order.
+
+Класи відповідають діаграмі docs/class-diagram.png: ті самі атрибути,
+типи й методи. У цьому модулі лише предметна логіка (правила, розрахунки,
+відображення). Робота з базою даних винесена в database.py.
+"""
+
 from datetime import date
 from typing import List, Optional
 
@@ -126,6 +133,26 @@ class PrintJob:
         self.price = round(self.unit_price * self.quantity, 2)
         return self.price
 
+    def update(self, product_type: Optional[str] = None,
+               quantity: Optional[int] = None) -> None:
+        """Змінює вид продукції та/або тираж і перераховує вартість позиції.
+
+        Ціна за одиницю (unit_price) не змінюється: вона зафіксована на момент
+        оформлення (BR-4). Якщо нові значення некоректні, позиція лишається як була.
+        """
+        old_type, old_quantity, old_price = self.product_type, self.quantity, self.price
+        if product_type is not None:
+            self.product_type = product_type
+        if quantity is not None:
+            self.quantity = quantity
+        try:
+            self.validate()
+        except ValueError:
+            self.product_type, self.quantity, self.price = old_type, old_quantity, old_price
+            raise
+        self.product_type = self.product_type.strip()
+        self.price = round(self.unit_price * self.quantity, 2)
+
     def describe(self) -> str:
         """Короткий опис позиції для виводу (UC6)."""
         return (f"{self.product_type}, тираж {self.quantity} шт., "
@@ -171,6 +198,34 @@ class Order:
         job.order_id = self.id
         self.jobs.append(job)
         self.recalc_total()
+
+    def remove_job(self, job_id: int) -> PrintJob:
+        """Прибирає позицію із замовлення (лише у статусі 'нове') і перераховує суму.
+        Повертає видалену позицію."""
+        if not self.can_edit():
+            raise ValueError("Замовлення вже в роботі, змінювати позиції не можна.")
+        for job in self.jobs:
+            if job.id == job_id:
+                self.jobs.remove(job)
+                self.recalc_total()
+                return job
+        raise ValueError(f"Позицію {job_id} не знайдено в замовленні #{self.id}.")
+
+    def change_deadline(self, new_deadline: date) -> None:
+        """Змінює термін виконання. Закрите (видане чи скасоване) замовлення
+        змінювати не можна; термін не може бути раніше дати створення (BR-5)."""
+        if self.status in (STATUS_DELIVERED, STATUS_CANCELLED):
+            raise ValueError(
+                f"Замовлення зі статусом '{STATUS_LABELS[self.status]}' змінювати не можна."
+            )
+        if new_deadline < self.created_at:
+            raise ValueError("Термін виконання не може бути раніше дати створення.")
+        self.deadline = new_deadline
+
+    def can_delete(self) -> bool:
+        """Видалити можна лише нове або скасоване замовлення. Замовлення в роботі
+        та виконані лишаються в обліку (історія, виручка)."""
+        return self.status in (STATUS_NEW, STATUS_CANCELLED)
 
     def recalc_total(self) -> float:
         """Сума цін усіх позицій (UC4, BR-4)."""

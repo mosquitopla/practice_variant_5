@@ -15,7 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from models import Client, Order, PriceItem, PrintJob
+from models import CATEGORY_LABELS, STATUS_LABELS, Client, Order, PriceItem, PrintJob
 
 # Шлях до файлу БД. Можна змінити змінною середовища PRINTSHOP_DB (зручно для тестів).
 DB_PATH = Path(
@@ -310,3 +310,215 @@ def get_client_names(connection: sqlite3.Connection) -> Dict[int, str]:
     """Словник {id клієнта: ім'я} для підписів у списках замовлень."""
     rows = connection.execute("SELECT id, name FROM clients")
     return {row["id"]: row["name"] for row in rows}
+
+
+def get_job(connection: sqlite3.Connection, job_id: int) -> Optional[PrintJob]:
+    """SELECT однієї позиції за id."""
+    row = connection.execute(
+        "SELECT id, order_id, product_type, paper_id, format_id, color_id, "
+        "quantity, unit_price, price FROM print_jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    return _row_to_job(row) if row else None
+
+
+# ==========================================================================
+# UPDATE та DELETE (етап 8)
+#
+# Усі запити параметризовані: значення передаються окремим кортежем через
+# "?", а не вставляються в текст SQL. Після UPDATE/DELETE перевіряється
+# cursor.rowcount: якщо запис не знайдено, змінюється нуль рядків, і функція
+# викликає ValueError. Виняток усередині "with connection" скасовує транзакцію.
+# ==========================================================================
+
+def _require_one(cursor: sqlite3.Cursor, what: str) -> None:
+    if cursor.rowcount != 1:
+        raise ValueError(f"{what} не знайдено.")
+
+
+# --------------------------------------------------------------------------
+# clients
+# --------------------------------------------------------------------------
+
+def update_client(connection: sqlite3.Connection, client: Client) -> None:
+    """UPDATE імені, телефону та email клієнта за id. Дублікат телефону дає ValueError."""
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE clients SET name = ?, phone = ?, email = ? WHERE id = ?",
+                (client.name.strip(), client.phone.strip(),
+                 client.email.strip() if client.email else None, client.id),
+            )
+            _require_one(cursor, f"Клієнта {client.id}")
+    except sqlite3.IntegrityError:
+        raise ValueError(f"Клієнт із телефоном {client.phone} уже існує.") from None
+
+
+def count_orders_for_client(connection: sqlite3.Connection, client_id: int) -> int:
+    return connection.execute(
+        "SELECT COUNT(*) FROM orders WHERE client_id = ?", (client_id,)
+    ).fetchone()[0]
+
+
+def delete_client(connection: sqlite3.Connection, client_id: int) -> None:
+    """DELETE клієнта. Заборонено, якщо в нього є замовлення (зв'язок orders.client_id)."""
+    orders_count = count_orders_for_client(connection, client_id)
+    if orders_count > 0:
+        raise ValueError(
+            f"Клієнта видалити не можна: у нього є замовлення ({orders_count}). "
+            "Спочатку видаліть їх."
+        )
+    try:
+        with connection:
+            cursor = connection.execute("DELETE FROM clients WHERE id = ?", (client_id,))
+            _require_one(cursor, f"Клієнта {client_id}")
+    except sqlite3.IntegrityError:
+        # Запасний захист: те саме правило гарантує зовнішній ключ ON DELETE RESTRICT.
+        raise ValueError("Клієнта видалити не можна: на нього посилаються замовлення.") from None
+
+
+# --------------------------------------------------------------------------
+# orders та print_jobs
+# --------------------------------------------------------------------------
+
+def update_order_deadline(connection: sqlite3.Connection, order: Order) -> None:
+    """UPDATE терміну виконання замовлення за id."""
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE orders SET deadline = ? WHERE id = ?",
+                (order.deadline.isoformat(), order.id),
+            )
+            _require_one(cursor, f"Замовлення {order.id}")
+    except sqlite3.IntegrityError:
+        raise ValueError("Термін виконання не може бути раніше дати створення.") from None
+
+
+def delete_order(connection: sqlite3.Connection, order_id: int) -> None:
+    """DELETE замовлення разом з його позиціями (ON DELETE CASCADE).
+
+    Дозволено лише для статусів 'нове' та 'скасоване'. Умова на статус
+    входить у сам запит, тому перевірка й видалення виконуються атомарно.
+    """
+    with connection:
+        cursor = connection.execute(
+            "DELETE FROM orders WHERE id = ? AND status IN ('new', 'cancelled')",
+            (order_id,),
+        )
+        if cursor.rowcount == 1:
+            return
+    row = connection.execute(
+        "SELECT status FROM orders WHERE id = ?", (order_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Замовлення {order_id} не знайдено.")
+    raise ValueError(
+        f"Замовлення зі статусом '{STATUS_LABELS.get(row['status'], row['status'])}' "
+        "видалити не можна: видаляти можна лише нові або скасовані."
+    )
+
+
+def _require_editable_order(connection: sqlite3.Connection, order_id: int) -> None:
+    row = connection.execute(
+        "SELECT status FROM orders WHERE id = ?", (order_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Замовлення {order_id} не знайдено.")
+    if row["status"] != "new":
+        raise ValueError("Замовлення вже в роботі, змінювати позиції не можна.")
+
+
+def update_print_job(connection: sqlite3.Connection, order: Order, job: PrintJob) -> None:
+    """UPDATE позиції (вид продукції, тираж, вартість) та суми замовлення
+    в одній транзакції. Дозволено лише для замовлення зі статусом 'нове'."""
+    try:
+        with connection:
+            _require_editable_order(connection, order.id)
+            cursor = connection.execute(
+                "UPDATE print_jobs SET product_type = ?, quantity = ?, price = ? "
+                "WHERE id = ? AND order_id = ?",
+                (job.product_type, job.quantity, job.price, job.id, order.id),
+            )
+            _require_one(cursor, f"Позицію {job.id} у замовленні {order.id}")
+            connection.execute(
+                "UPDATE orders SET total_price = ? WHERE id = ?",
+                (order.total_price, order.id),
+            )
+    except sqlite3.IntegrityError as error:
+        raise ValueError(f"Не вдалося зберегти зміни: {error}") from None
+
+
+def delete_print_job(connection: sqlite3.Connection, order: Order, job_id: int) -> None:
+    """DELETE позиції та UPDATE суми замовлення в одній транзакції.
+    Дозволено лише для замовлення зі статусом 'нове'."""
+    with connection:
+        _require_editable_order(connection, order.id)
+        cursor = connection.execute(
+            "DELETE FROM print_jobs WHERE id = ? AND order_id = ?", (job_id, order.id)
+        )
+        _require_one(cursor, f"Позицію {job_id} у замовленні {order.id}")
+        connection.execute(
+            "UPDATE orders SET total_price = ? WHERE id = ?",
+            (order.total_price, order.id),
+        )
+
+
+# --------------------------------------------------------------------------
+# price_items
+# --------------------------------------------------------------------------
+
+def insert_price_item(connection: sqlite3.Connection, item: PriceItem) -> int:
+    """INSERT рядка прайсу. Дублікат пари (категорія, назва) дає ValueError."""
+    try:
+        with connection:
+            cursor = connection.execute(
+                "INSERT INTO price_items (category, name, unit_price) VALUES (?, ?, ?)",
+                (item.category, item.name.strip(), item.unit_price),
+            )
+    except sqlite3.IntegrityError:
+        raise ValueError(
+            f"у категорії '{CATEGORY_LABELS[item.category]}' уже є позиція '{item.name}'."
+        ) from None
+    item.id = cursor.lastrowid
+    return item.id
+
+
+def update_price_item(connection: sqlite3.Connection, item: PriceItem) -> None:
+    """UPDATE назви та ціни рядка прайсу. Категорію змінювати не можна.
+
+    Нова ціна діє лише для нових позицій: у print_jobs ціни збережені
+    на момент оформлення (BR-4).
+    """
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE price_items SET name = ?, unit_price = ? WHERE id = ?",
+                (item.name.strip(), item.unit_price, item.id),
+            )
+            _require_one(cursor, f"Рядок прайсу {item.id}")
+    except sqlite3.IntegrityError:
+        raise ValueError(
+            f"у категорії '{CATEGORY_LABELS[item.category]}' уже є позиція '{item.name}'."
+        ) from None
+
+
+def count_jobs_using_price_item(connection: sqlite3.Connection, item_id: int) -> int:
+    return connection.execute(
+        "SELECT COUNT(*) FROM print_jobs "
+        "WHERE paper_id = ? OR format_id = ? OR color_id = ?",
+        (item_id, item_id, item_id),
+    ).fetchone()[0]
+
+
+def delete_price_item(connection: sqlite3.Connection, item_id: int) -> None:
+    """DELETE рядка прайсу. Заборонено, якщо він використовується в позиціях друку."""
+    used = count_jobs_using_price_item(connection, item_id)
+    if used > 0:
+        raise ValueError(
+            f"Рядок прайсу видалити не можна: він використовується в позиціях друку ({used})."
+        )
+    try:
+        with connection:
+            cursor = connection.execute("DELETE FROM price_items WHERE id = ?", (item_id,))
+            _require_one(cursor, f"Рядок прайсу {item_id}")
+    except sqlite3.IntegrityError:
+        raise ValueError("Рядок прайсу видалити не можна: він використовується.") from None
