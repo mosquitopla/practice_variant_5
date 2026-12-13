@@ -33,7 +33,7 @@ MENU_ITEMS = [
     ("Створити замовлення", services.create_order),
     ("Додати позицію друку", services.add_print_job),
     ("Розрахувати вартість замовлення", services.calculate_cost),
-    ("Змінити статус замовлення", services.change_order_status),
+    ("Виконання замовлення (в друк, готове, видача)", services.change_order_status),
     ("Знайти та переглянути замовлення", services.find_orders),
     ("Сформувати звіт", services.show_report),
     ("Керування даними (редагування, видалення)", open_data_menu),

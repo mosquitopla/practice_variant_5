@@ -6,7 +6,7 @@
 """
 
 from datetime import date
-from typing import List, Optional
+from typing import List, NamedTuple, Optional
 
 # Статуси замовлення (docs/requirements.md, BR-5)
 STATUS_NEW = "new"
@@ -37,6 +37,19 @@ CATEGORY_LABELS = {
     CATEGORY_FORMAT: "формат",
     CATEGORY_COLOR: "кольоровість",
 }
+
+
+class StatusChange(NamedTuple):
+    """Запис історії статусів замовлення (таблиця order_status_history).
+
+    Це простий незмінний запис, а не повноцінний клас предметної області.
+    old_status = None означає створення замовлення.
+    """
+
+    order_id: int
+    old_status: Optional[str]
+    new_status: str
+    changed_at: str
 
 
 class Client:
@@ -250,9 +263,25 @@ class Order:
                 f"у '{STATUS_LABELS[new_status]}'. "
                 f"Допустимий наступний статус: '{STATUS_LABELS[allowed]}'."
             )
-        if new_status == STATUS_IN_PROGRESS and not self.jobs:
-            raise ValueError("Не можна передати в друк замовлення без позицій.")
+        if new_status == STATUS_IN_PROGRESS:
+            self._check_ready_for_production()
         self.status = new_status
+
+    def _check_ready_for_production(self) -> None:
+        """Умови запуску замовлення в друк (BR-2, BR-4, BR-5)."""
+        if not self.jobs:
+            raise ValueError("Не можна передати в друк замовлення без позицій.")
+        if self.deadline < date.today():
+            raise ValueError(
+                f"Термін виконання ({self.deadline.isoformat()}) уже минув. "
+                "Змініть термін (розділ «Керування даними») і спробуйте знову."
+            )
+        jobs_sum = round(sum(job.price for job in self.jobs), 2)
+        if abs(jobs_sum - self.total_price) > 0.005:
+            raise ValueError(
+                f"Сума замовлення ({self.total_price:.2f}) не збігається "
+                f"із сумою позицій ({jobs_sum:.2f})."
+            )
 
     def cancel(self) -> None:
         """Скасувати можна лише нове замовлення (BR-5)."""

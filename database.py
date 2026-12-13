@@ -11,11 +11,13 @@ docs/schema.sql.
 
 import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from models import CATEGORY_LABELS, STATUS_LABELS, Client, Order, PriceItem, PrintJob
+from models import (
+    CATEGORY_LABELS, STATUS_LABELS, Client, Order, PriceItem, PrintJob, StatusChange,
+)
 
 # Шлях до файлу БД. Можна змінити змінною середовища PRINTSHOP_DB (зручно для тестів).
 DB_PATH = Path(
@@ -67,6 +69,19 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     FOREIGN KEY (color_id)  REFERENCES price_items (id) ON DELETE RESTRICT
 );
 
+CREATE TABLE IF NOT EXISTS order_status_history (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id   INTEGER NOT NULL,
+    old_status TEXT
+               CHECK (old_status IS NULL OR
+                      old_status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
+    new_status TEXT NOT NULL
+               CHECK (new_status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
+    changed_at TEXT NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_status_history_order ON order_status_history (order_id);
 CREATE INDEX IF NOT EXISTS idx_orders_client_id ON orders (client_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status    ON orders (status);
 CREATE INDEX IF NOT EXISTS idx_print_jobs_order ON print_jobs (order_id);
@@ -225,8 +240,14 @@ def get_price_item(connection: sqlite3.Connection, item_id: int) -> Optional[Pri
 # orders та print_jobs
 # --------------------------------------------------------------------------
 
+def _now() -> str:
+    """Поточний час для запису в історію: РРРР-ММ-ДД ГГ:ХХ:СС."""
+    return datetime.now().isoformat(sep=" ", timespec="seconds")
+
+
 def insert_order(connection: sqlite3.Connection, order: Order) -> int:
-    """INSERT замовлення. Записує згенерований id в об'єкт і повертає його."""
+    """INSERT замовлення та першого запису історії статусів в одній транзакції.
+    Записує згенерований id в об'єкт і повертає його."""
     try:
         with connection:
             cursor = connection.execute(
@@ -234,6 +255,11 @@ def insert_order(connection: sqlite3.Connection, order: Order) -> int:
                 "VALUES (?, ?, ?, ?, ?)",
                 (order.client_id, order.created_at.isoformat(),
                  order.deadline.isoformat(), order.status, order.total_price),
+            )
+            connection.execute(
+                "INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) "
+                "VALUES (?, NULL, ?, ?)",
+                (cursor.lastrowid, order.status, _now()),
             )
     except sqlite3.IntegrityError as error:
         raise ValueError(f"Не вдалося зберегти замовлення: {error}") from None
@@ -391,6 +417,54 @@ def update_order_deadline(connection: sqlite3.Connection, order: Order) -> None:
             _require_one(cursor, f"Замовлення {order.id}")
     except sqlite3.IntegrityError:
         raise ValueError("Термін виконання не може бути раніше дати створення.") from None
+
+
+def update_order_status(connection: sqlite3.Connection, order_id: int,
+                        old_status: str, new_status: str) -> None:
+    """Зміна статусу замовлення: UPDATE orders і INSERT в order_status_history
+    в одній транзакції.
+
+    Обидві зміни взаємозалежні: статус без запису в історії або запис без зміни
+    статусу порушили б облік. Тому якщо будь-який із запитів завершиться
+    помилкою, скасовується все, і БД лишається такою, якою була.
+
+    Умова `status = old_status` входить у UPDATE: якщо статус у БД уже
+    змінився (наприклад, іншим запуском програми), нічого не зміниться, і буде
+    помилка. Так процес не може «перестрибнути» етап на застарілих даних.
+    """
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE orders SET status = ? WHERE id = ? AND status = ?",
+                (new_status, order_id, old_status),
+            )
+            if cursor.rowcount != 1:
+                row = connection.execute(
+                    "SELECT status FROM orders WHERE id = ?", (order_id,)
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"Замовлення {order_id} не знайдено.")
+                raise ValueError(
+                    f"Статус замовлення вже змінився: зараз "
+                    f"'{STATUS_LABELS.get(row['status'], row['status'])}'. Оновіть дані."
+                )
+            connection.execute(
+                "INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) "
+                "VALUES (?, ?, ?, ?)",
+                (order_id, old_status, new_status, _now()),
+            )
+    except sqlite3.Error as error:
+        raise ValueError(f"Не вдалося змінити статус, зміни скасовано: {error}") from None
+
+
+def get_status_history(connection: sqlite3.Connection, order_id: int) -> List[StatusChange]:
+    """SELECT історії статусів замовлення від найстарішого запису до найновішого."""
+    rows = connection.execute(
+        "SELECT order_id, old_status, new_status, changed_at FROM order_status_history "
+        "WHERE order_id = ? ORDER BY id", (order_id,)
+    )
+    return [StatusChange(r["order_id"], r["old_status"], r["new_status"], r["changed_at"])
+            for r in rows]
 
 
 def delete_order(connection: sqlite3.Connection, order_id: int) -> None:

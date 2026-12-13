@@ -46,6 +46,19 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     FOREIGN KEY (color_id)  REFERENCES price_items (id) ON DELETE RESTRICT
 );
 
+CREATE TABLE IF NOT EXISTS order_status_history (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id   INTEGER NOT NULL,
+    old_status TEXT
+               CHECK (old_status IS NULL OR
+                      old_status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
+    new_status TEXT NOT NULL
+               CHECK (new_status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
+    changed_at TEXT NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_status_history_order ON order_status_history (order_id);
 CREATE INDEX IF NOT EXISTS idx_orders_client_id ON orders (client_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status    ON orders (status);
 CREATE INDEX IF NOT EXISTS idx_print_jobs_order ON print_jobs (order_id);
