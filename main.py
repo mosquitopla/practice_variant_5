@@ -1,3 +1,9 @@
+"""Система обліку замовлень друкарні.
+
+Етап 7: меню працює з базою даних SQLite (додавання та перегляд записів).
+"""
+
+import database
 import services
 
 PROGRAM_NAME = "Система обліку замовлень друкарні"
@@ -5,7 +11,7 @@ VARIANT_NUMBER = 5
 
 EXIT_CHOICE = 0
 
-# Функціональні пункти меню: (назва, функція). Нумерація починається з 1.
+# Функціональні пункти меню: (назва, функція(connection)). Нумерація починається з 1.
 MENU_ITEMS = [
     ("Додати клієнта", services.add_client),
     ("Показати список клієнтів", services.show_clients),
@@ -51,7 +57,7 @@ def read_choice(input_func=input):
     return choice
 
 
-def run_menu(input_func=input) -> None:
+def run_menu(connection, input_func=input) -> None:
     """Головний цикл: показує меню, виконує вибраний пункт, повторюється до виходу."""
     while True:
         print_menu()
@@ -69,17 +75,24 @@ def run_menu(input_func=input) -> None:
         _, action = MENU_ITEMS[choice - 1]
         print()
         try:
-            action()
+            action(connection)
+        except EOFError:
+            print("\nВвід завершено. Вихід з програми.")
+            return
         except Exception as error:  # програма не повинна аварійно завершуватися
             print(f"Сталася помилка під час виконання операції: {error}")
 
 
 def main() -> None:
     print_header()
+    connection = database.setup_database()
+    print(f"База даних: {database.DB_PATH}")
     try:
-        run_menu()
+        run_menu(connection)
     except KeyboardInterrupt:
         print("\nПерервано користувачем. Вихід з програми.")
+    finally:
+        connection.close()
 
 
 if __name__ == "__main__":
