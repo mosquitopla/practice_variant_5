@@ -50,6 +50,7 @@ class StatusChange(NamedTuple):
     old_status: Optional[str]
     new_status: str
     changed_at: str
+    comment: Optional[str] = None
 
 
 class Client:
@@ -184,7 +185,7 @@ class Order:
 
     def __init__(self, client_id: int, deadline: date, created_at: Optional[date] = None,
                  status: str = STATUS_NEW, total_price: float = 0.0,
-                 id: Optional[int] = None) -> None:
+                 id: Optional[int] = None, closed_at: Optional[date] = None) -> None:
         if created_at is None:
             created_at = date.today()
         if deadline < created_at:
@@ -197,6 +198,8 @@ class Order:
         self.deadline: date = deadline
         self.status: str = status
         self.total_price: float = total_price
+        # Дата закриття: ставиться при видачі або скасуванні, до того - None.
+        self.closed_at: Optional[date] = closed_at
         # Позиції зберігаються в пам'яті разом із замовленням (у БД - таблиця print_jobs).
         self.jobs: List[PrintJob] = []
 
@@ -265,6 +268,9 @@ class Order:
             )
         if new_status == STATUS_IN_PROGRESS:
             self._check_ready_for_production()
+        if new_status == STATUS_DELIVERED:
+            self._check_total_matches_jobs()
+            self.closed_at = date.today()
         self.status = new_status
 
     def _check_ready_for_production(self) -> None:
@@ -276,6 +282,10 @@ class Order:
                 f"Термін виконання ({self.deadline.isoformat()}) уже минув. "
                 "Змініть термін (розділ «Керування даними») і спробуйте знову."
             )
+        self._check_total_matches_jobs()
+
+    def _check_total_matches_jobs(self) -> None:
+        """Вартість замовлення має дорівнювати сумі вартостей позицій (BR-4)."""
         jobs_sum = round(sum(job.price for job in self.jobs), 2)
         if abs(jobs_sum - self.total_price) > 0.005:
             raise ValueError(
@@ -283,18 +293,52 @@ class Order:
                 f"із сумою позицій ({jobs_sum:.2f})."
             )
 
+    def is_closed(self) -> bool:
+        """Замовлення закрите: видане клієнту або скасоване. Далі воно не змінюється."""
+        return self.status in (STATUS_DELIVERED, STATUS_CANCELLED)
+
+    def complete(self) -> None:
+        """Завершення процесу: видача готового замовлення клієнту (BR-5).
+
+        Видати можна лише замовлення зі статусом 'готове'. Повторна видача,
+        видача скасованого чи ще не готового замовлення відхиляється.
+        """
+        if self.status == STATUS_DELIVERED:
+            raise ValueError("Замовлення вже видане, повторно завершити його не можна.")
+        if self.status == STATUS_CANCELLED:
+            raise ValueError("Замовлення скасоване, видати його не можна.")
+        if self.status != STATUS_READY:
+            raise ValueError(
+                f"Видати можна лише готове замовлення. "
+                f"Зараз статус: '{STATUS_LABELS[self.status]}'."
+            )
+        self.change_status(STATUS_DELIVERED)
+
     def cancel(self) -> None:
-        """Скасувати можна лише нове замовлення (BR-5)."""
+        """Скасування за бізнес-правилом BR-5: лише замовлення зі статусом 'нове'.
+
+        Після початку друку замовлення вже не скасовується. Повторне скасування
+        та скасування виданого замовлення відхиляються.
+        """
+        if self.status == STATUS_CANCELLED:
+            raise ValueError("Замовлення вже скасоване, повторно скасувати його не можна.")
+        if self.status == STATUS_DELIVERED:
+            raise ValueError("Замовлення вже видане, скасувати його не можна.")
         if self.status != STATUS_NEW:
-            raise ValueError("Скасувати можна лише замовлення зі статусом 'нове'.")
+            raise ValueError(
+                f"Скасувати можна лише замовлення зі статусом 'нове'. "
+                f"Зараз статус: '{STATUS_LABELS[self.status]}' (друк уже розпочато)."
+            )
         self.status = STATUS_CANCELLED
+        self.closed_at = date.today()
 
     def __str__(self) -> str:
         return (f"Замовлення #{self.id}: клієнт #{self.client_id}, "
                 f"створено {self.created_at.isoformat()}, "
                 f"термін {self.deadline.isoformat()}, "
                 f"статус '{STATUS_LABELS[self.status]}', "
-                f"позицій {len(self.jobs)}, вартість {self.total_price:.2f}")
+                f"позицій {len(self.jobs)}, вартість {self.total_price:.2f}"
+                + (f", закрито {self.closed_at.isoformat()}" if self.closed_at else ""))
 
     def __repr__(self) -> str:
         return (f"Order(id={self.id!r}, client_id={self.client_id!r}, "

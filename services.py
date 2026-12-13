@@ -1,18 +1,3 @@
-"""Функції програми (сервісний рівень).
-
-Відповідають варіантам використання UC1-UC7 (docs/use-case.png). Кожна функція
-меню отримує з'єднання з БД (connection), питає в користувача дані, перевіряє
-їх через класи з models.py і зберігає/читає через database.py.
-
-Реалізовано (етап 7): додавання й перегляд клієнтів, створення замовлення,
-додавання позиції друку з розрахунком вартості, перегляд замовлень.
-Реалізовано (етап 8): редагування та видалення клієнтів, замовлень, позицій
-друку й рядків прайсу з пошуком за ID та підтвердженням видалення.
-Решта пунктів меню лишається тимчасовими заглушками.
-
-Приклади об'єктів без БД: `python services.py`.
-"""
-
 from datetime import date, timedelta
 from typing import Optional
 
@@ -84,11 +69,14 @@ def _format_history(history) -> str:
     parts = []
     for change in history:
         if change.old_status is None:
-            parts.append(f"створено зі статусом '{STATUS_LABELS[change.new_status]}' "
-                         f"({change.changed_at})")
+            text = (f"створено зі статусом '{STATUS_LABELS[change.new_status]}' "
+                    f"({change.changed_at})")
         else:
-            parts.append(f"'{STATUS_LABELS[change.old_status]}' -> "
-                         f"'{STATUS_LABELS[change.new_status]}' ({change.changed_at})")
+            text = (f"'{STATUS_LABELS[change.old_status]}' -> "
+                    f"'{STATUS_LABELS[change.new_status]}' ({change.changed_at})")
+        if change.comment:
+            text += f" [{change.comment}]"
+        parts.append(text)
     return "; ".join(parts)
 
 
@@ -231,17 +219,20 @@ def add_print_job(connection) -> None:
     print(f"Вартість замовлення #{order.id} тепер: {order.total_price:.2f}")
 
 
+FILTER_STATUSES = STATUS_FLOW + [STATUS_CANCELLED]
+
+
 def find_orders(connection) -> None:
     """UC6. Переглянути замовлення (SELECT з orders, print_jobs, clients)."""
     print("Статуси: " + ", ".join(
-        f"{i}={STATUS_LABELS[s]}" for i, s in enumerate(STATUS_FLOW, start=1)))
+        f"{i}={STATUS_LABELS[s]}" for i, s in enumerate(FILTER_STATUSES, start=1)))
     raw = _ask("Номер статусу для фільтра (Enter - показати всі): ")
     status = None
     if raw:
-        if not (raw.isascii() and raw.isdecimal() and 1 <= int(raw) <= len(STATUS_FLOW)):
-            print(f"Помилка: введіть число від 1 до {len(STATUS_FLOW)} або залиште порожнім.")
+        if not (raw.isascii() and raw.isdecimal() and 1 <= int(raw) <= len(FILTER_STATUSES)):
+            print(f"Помилка: введіть число від 1 до {len(FILTER_STATUSES)} або залиште порожнім.")
             return
-        status = STATUS_FLOW[int(raw) - 1]
+        status = FILTER_STATUSES[int(raw) - 1]
 
     orders = database.get_orders(connection, status)
     if not orders:
@@ -607,54 +598,55 @@ def show_report(connection) -> None:
 STATUS_ACTION_LABELS = {
     STATUS_IN_PROGRESS: "Передати в друк",
     STATUS_READY: "Позначити готовим (друк завершено)",
-    STATUS_DELIVERED: "Видати клієнту",
 }
 
 CONFIRM_TEXT = {
     STATUS_IN_PROGRESS: "Передати замовлення #{id} в друк? Після цього позиції змінювати не можна.",
     STATUS_READY: "Позначити замовлення #{id} готовим?",
-    STATUS_DELIVERED: "Видати замовлення #{id} клієнту? Після цього воно закривається.",
-    STATUS_CANCELLED: "Скасувати замовлення #{id}? Цю дію не можна відмінити.",
 }
 
 NEXT_STEP_HINT = {
     STATUS_IN_PROGRESS: "Коли друк завершиться, позначте замовлення готовим (пункт 6).",
-    STATUS_READY: "Видайте замовлення клієнту (пункт 6).",
+    STATUS_READY: "Видайте замовлення клієнту (пункт 10).",
     STATUS_DELIVERED: "Замовлення виконано й закрито.",
     STATUS_CANCELLED: "Замовлення скасовано й закрито; його можна видалити в розділі «Керування даними».",
 }
 
+COMMENT_MAX_LENGTH = 200
 
-def _print_process_result(connection, order: Order, old_status: str) -> None:
+
+def _print_process_result(connection, order: Order, headline: str) -> None:
     """Показує результат операції за даними, прочитаними з БД."""
     client = database.get_client(connection, order.client_id)
-    print(f"Готово: замовлення #{order.id}: статус змінено "
-          f"'{STATUS_LABELS[old_status]}' -> '{STATUS_LABELS[order.status]}'.")
+    print(f"Готово: {headline}")
     if client:
         print(f"  Клієнт: {client.name}, тел. {client.phone}")
     print(f"  Термін виконання: {order.deadline.isoformat()}")
     for job in order.jobs:
         print(f"  - {job}")
     print(f"  Позицій: {len(order.jobs)}, вартість замовлення: {order.total_price:.2f}")
+    if order.closed_at:
+        print(f"  Закрито: {order.closed_at.isoformat()}")
     history = database.get_status_history(connection, order.id)
     print(f"  Історія статусів ({len(history)}): {_format_history(history)}")
     print(f"  {NEXT_STEP_HINT[order.status]}")
 
 
 def change_order_status(connection) -> None:
-    """UC5. Виконання замовлення: передати в друк, позначити готовим, видати
-    клієнту або скасувати (UPDATE orders.status)."""
+    """UC5. Виконання замовлення: передати в друк і позначити готовим.
+    Видача клієнту та скасування виконуються окремо (пункт 10)."""
     print("=== Виконання замовлення ===")
     orders = database.get_orders(connection)
     if not orders:
         print("Список замовлень порожній. Створіть замовлення через пункт 3.")
         return
-    open_orders = [o for o in orders if o.status not in (STATUS_DELIVERED, STATUS_CANCELLED)]
-    if not open_orders:
-        print("Усі замовлення закриті (видані або скасовані), змінювати нічого.")
+    in_work = [o for o in orders if o.status in (STATUS_NEW, STATUS_IN_PROGRESS)]
+    if not in_work:
+        print("Немає замовлень для запуску в друк чи позначки «готове». "
+              "Готові замовлення видаються через пункт 10.")
         return
     names = database.get_client_names(connection)
-    for item in open_orders:
+    for item in in_work:
         print(_order_line(item, names))
     order_id = _ask_int(f"Номер замовлення {CANCEL_HINT}: ")
     if order_id is None:
@@ -663,42 +655,36 @@ def change_order_status(connection) -> None:
     if order is None:
         print(f"Помилка: замовлення з номером {order_id} не знайдено.")
         return
-    if order.status in (STATUS_DELIVERED, STATUS_CANCELLED):
+    if order.status == STATUS_READY:
+        print(f"Помилка: замовлення #{order.id} уже готове. Видайте його через пункт 10.")
+        return
+    if order.is_closed():
         print(f"Помилка: замовлення #{order.id} має статус '{STATUS_LABELS[order.status]}', "
               "змінювати його статус не можна.")
         return
 
     _print_order(order, names, database.get_status_history(connection, order.id))
 
-    # Доступні дії: наступний крок ланцюжка і (для нового замовлення) скасування.
     old_status = order.status
     next_status = STATUS_FLOW[STATUS_FLOW.index(old_status) + 1]
-    actions = [(STATUS_ACTION_LABELS[next_status], next_status)]
-    if order.status == STATUS_NEW:
-        actions.append(("Скасувати замовлення", STATUS_CANCELLED))
     print("Доступні дії:")
-    for number, (label, _) in enumerate(actions, start=1):
-        print(f"  {number}. {label}")
+    print(f"  1. {STATUS_ACTION_LABELS[next_status]}")
     number = _ask_int(f"Дія {CANCEL_HINT}: ")
     if number is None:
         return
-    if not 1 <= number <= len(actions):
-        print(f"Помилка: оберіть число від 1 до {len(actions)}.")
+    if number != 1:
+        print("Помилка: оберіть число 1.")
         return
-    target = actions[number - 1][1]
 
     # Перевірка бізнес-правил. Зміна робиться лише в пам'яті: якщо правило
     # порушене, у БД нічого не потрапляє, а користувач не отримує зайвого запиту підтвердження.
     try:
-        if target == STATUS_CANCELLED:
-            order.cancel()
-        else:
-            order.change_status(target)
+        order.change_status(next_status)
     except ValueError as error:
         print(f"Помилка: {error}")
         return
 
-    if not _confirm(CONFIRM_TEXT[target].format(id=order.id)):
+    if not _confirm(CONFIRM_TEXT[next_status].format(id=order.id)):
         return
     try:
         database.update_order_status(connection, order.id, old_status, order.status)
@@ -706,9 +692,84 @@ def change_order_status(connection) -> None:
         print(f"Помилка: {error}")
         return
     saved = database.get_order(connection, order.id)
-    _print_process_result(connection, saved, old_status)
+    _print_process_result(
+        connection, saved,
+        f"замовлення #{order.id}: статус змінено "
+        f"'{STATUS_LABELS[old_status]}' -> '{STATUS_LABELS[saved.status]}'.")
 
 
+def close_order(connection) -> None:
+    """UC5. Завершення замовлення: видача клієнту або скасування.
+
+    Обидві дії закривають замовлення. Залежно від дії в одній транзакції
+    змінюються orders (статус і дата закриття) та order_status_history
+    (запис із коментарем). Закрите замовлення повторно не завершується.
+    """
+    print("=== Завершення замовлення ===")
+    orders = database.get_orders(connection)
+    if not orders:
+        print("Список замовлень порожній. Створіть замовлення через пункт 3.")
+        return
+    names = database.get_client_names(connection)
+    for item in orders:
+        print(_order_line(item, names))
+    order_id = _ask_int(f"Номер замовлення {CANCEL_HINT}: ")
+    if order_id is None:
+        return
+    order = database.get_order(connection, order_id)
+    if order is None:
+        print(f"Помилка: замовлення з номером {order_id} не знайдено.")
+        return
+
+    _print_order(order, names, database.get_status_history(connection, order.id))
+    print("Доступні дії:")
+    print("  1. Видати клієнту (завершити виконання)")
+    print("  2. Скасувати замовлення")
+    number = _ask_int(f"Дія {CANCEL_HINT}: ")
+    if number is None:
+        return
+    if number not in (1, 2):
+        print("Помилка: оберіть число від 1 до 2.")
+        return
+
+    # Перевірка, чи операцію можна завершити (лише в пам'яті, БД не чіпаємо).
+    old_status = order.status
+    try:
+        order.complete() if number == 1 else order.cancel()
+    except ValueError as error:
+        print(f"Помилка: {error}")
+        return
+
+    if number == 1:
+        note = _ask("Коментар до видачі (необов'язково): ")
+        comment = note or None
+        question = f"Видати замовлення #{order.id} клієнту? Після цього воно закривається."
+        headline = (f"замовлення #{order.id} видано клієнту "
+                    f"(статус '{STATUS_LABELS[old_status]}' -> 'видане').")
+    else:
+        reason = _ask("Причина скасування (обов'язково): ")
+        if not reason:
+            print("Помилка: вкажіть причину скасування.")
+            return
+        note = reason
+        comment = f"Причина: {reason}"
+        question = f"Скасувати замовлення #{order.id}? Цю дію не можна відмінити."
+        headline = (f"замовлення #{order.id} скасовано "
+                    f"(статус '{STATUS_LABELS[old_status]}' -> 'скасоване').")
+    if len(note) > COMMENT_MAX_LENGTH:
+        print(f"Помилка: текст задовгий (не більше {COMMENT_MAX_LENGTH} символів).")
+        return
+
+    if not _confirm(question):
+        return
+    try:
+        database.update_order_status(
+            connection, order.id, old_status, order.status, comment, order.closed_at)
+    except ValueError as error:
+        print(f"Помилка: {error}")
+        return
+    saved = database.get_order(connection, order.id)
+    _print_process_result(connection, saved, headline)
 
 
 # --------------------------------------------------------------------------

@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS orders (
     status      TEXT NOT NULL DEFAULT 'new'
                 CHECK (status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
     total_price REAL NOT NULL DEFAULT 0 CHECK (total_price >= 0),
+    closed_at   TEXT,
     CHECK (deadline >= created_at),
     FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
 );
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS order_status_history (
     new_status TEXT NOT NULL
                CHECK (new_status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
     changed_at TEXT NOT NULL,
+    comment    TEXT,
     FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
 );
 
@@ -119,11 +121,41 @@ def get_connection(path=None) -> sqlite3.Connection:
     return connection
 
 
+def _columns(connection: sqlite3.Connection, table: str) -> set:
+    rows = connection.execute("SELECT name FROM pragma_table_info(?)", (table,))
+    return {row["name"] for row in rows}
+
+
+def _migrate(connection: sqlite3.Connection) -> None:
+    """Додає колонки, яких немає в базах, створених попередніми етапами.
+
+    orders.closed_at (етап 10): дата видачі чи скасування. Для замовлень, які
+    вже були закриті, дата береться із записів історії (лише дата без часу).
+    order_status_history.comment (етап 10): коментар чи причина скасування.
+    Команди ALTER TABLE не приймають параметрів, але містять лише сталі назви.
+    """
+    if "closed_at" not in _columns(connection, "orders"):
+        with connection:
+            connection.execute("ALTER TABLE orders ADD COLUMN closed_at TEXT")
+            connection.execute(
+                "UPDATE orders SET closed_at = ("
+                "  SELECT substr(h.changed_at, 1, 10) FROM order_status_history h"
+                "  WHERE h.order_id = orders.id AND h.new_status IN ('delivered', 'cancelled')"
+                "  ORDER BY h.id DESC LIMIT 1"
+                ") WHERE status IN ('delivered', 'cancelled')"
+            )
+    if "comment" not in _columns(connection, "order_status_history"):
+        with connection:
+            connection.execute("ALTER TABLE order_status_history ADD COLUMN comment TEXT")
+
+
 def init_db(connection: sqlite3.Connection) -> None:
-    """Програмно створює таблиці та індекси. Безпечно викликати повторно
-    (CREATE ... IF NOT EXISTS не чіпає вже наявні таблиці й дані)."""
+    """Програмно створює таблиці та індекси й додає відсутні колонки.
+    Безпечно викликати повторно (CREATE ... IF NOT EXISTS не чіпає вже наявні
+    таблиці й дані, а міграція виконується лише за потреби)."""
     connection.executescript(SCHEMA)
     connection.commit()
+    _migrate(connection)
 
 
 def seed_prices(connection: sqlite3.Connection) -> int:
@@ -176,6 +208,7 @@ def _row_to_order(row: sqlite3.Row) -> Order:
         deadline=date.fromisoformat(row["deadline"]),
         created_at=date.fromisoformat(row["created_at"]),
         status=row["status"], total_price=row["total_price"], id=row["id"],
+        closed_at=date.fromisoformat(row["closed_at"]) if row["closed_at"] else None,
     )
 
 
@@ -305,7 +338,7 @@ def get_jobs(connection: sqlite3.Connection, order_id: int) -> List[PrintJob]:
 def get_order(connection: sqlite3.Connection, order_id: int) -> Optional[Order]:
     """SELECT замовлення разом із його позиціями."""
     row = connection.execute(
-        "SELECT id, client_id, created_at, deadline, status, total_price "
+        "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
         "FROM orders WHERE id = ?", (order_id,)
     ).fetchone()
     if row is None:
@@ -320,11 +353,11 @@ def get_orders(connection: sqlite3.Connection,
     """SELECT замовлень (усіх або за статусом) разом з позиціями."""
     if status is None:
         rows = connection.execute(
-            "SELECT id, client_id, created_at, deadline, status, total_price "
+            "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
             "FROM orders ORDER BY id").fetchall()
     else:
         rows = connection.execute(
-            "SELECT id, client_id, created_at, deadline, status, total_price "
+            "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
             "FROM orders WHERE status = ? ORDER BY id", (status,)).fetchall()
     orders = [_row_to_order(row) for row in rows]
     for order in orders:
@@ -419,10 +452,19 @@ def update_order_deadline(connection: sqlite3.Connection, order: Order) -> None:
         raise ValueError("Термін виконання не може бути раніше дати створення.") from None
 
 
+CLOSING_STATUSES = ("delivered", "cancelled")
+
+
 def update_order_status(connection: sqlite3.Connection, order_id: int,
-                        old_status: str, new_status: str) -> None:
+                        old_status: str, new_status: str,
+                        comment: Optional[str] = None,
+                        closed_at: Optional[date] = None) -> None:
     """Зміна статусу замовлення: UPDATE orders і INSERT в order_status_history
     в одній транзакції.
+
+    Для завершальних статусів (видане, скасоване) разом зі статусом
+    записується дата закриття orders.closed_at; для решти вона лишається
+    порожньою. comment потрапляє в історію (причина скасування, примітка до видачі).
 
     Обидві зміни взаємозалежні: статус без запису в історії або запис без зміни
     статусу порушили б облік. Тому якщо будь-який із запитів завершиться
@@ -432,11 +474,14 @@ def update_order_status(connection: sqlite3.Connection, order_id: int,
     змінився (наприклад, іншим запуском програми), нічого не зміниться, і буде
     помилка. Так процес не може «перестрибнути» етап на застарілих даних.
     """
+    if new_status in CLOSING_STATUSES and closed_at is None:
+        raise ValueError("Для завершення замовлення потрібна дата закриття.")
+    closed_value = closed_at.isoformat() if new_status in CLOSING_STATUSES else None
     try:
         with connection:
             cursor = connection.execute(
-                "UPDATE orders SET status = ? WHERE id = ? AND status = ?",
-                (new_status, order_id, old_status),
+                "UPDATE orders SET status = ?, closed_at = ? WHERE id = ? AND status = ?",
+                (new_status, closed_value, order_id, old_status),
             )
             if cursor.rowcount != 1:
                 row = connection.execute(
@@ -449,9 +494,10 @@ def update_order_status(connection: sqlite3.Connection, order_id: int,
                     f"'{STATUS_LABELS.get(row['status'], row['status'])}'. Оновіть дані."
                 )
             connection.execute(
-                "INSERT INTO order_status_history (order_id, old_status, new_status, changed_at) "
-                "VALUES (?, ?, ?, ?)",
-                (order_id, old_status, new_status, _now()),
+                "INSERT INTO order_status_history "
+                "(order_id, old_status, new_status, changed_at, comment) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (order_id, old_status, new_status, _now(), comment),
             )
     except sqlite3.Error as error:
         raise ValueError(f"Не вдалося змінити статус, зміни скасовано: {error}") from None
@@ -460,10 +506,11 @@ def update_order_status(connection: sqlite3.Connection, order_id: int,
 def get_status_history(connection: sqlite3.Connection, order_id: int) -> List[StatusChange]:
     """SELECT історії статусів замовлення від найстарішого запису до найновішого."""
     rows = connection.execute(
-        "SELECT order_id, old_status, new_status, changed_at FROM order_status_history "
+        "SELECT order_id, old_status, new_status, changed_at, comment FROM order_status_history "
         "WHERE order_id = ? ORDER BY id", (order_id,)
     )
-    return [StatusChange(r["order_id"], r["old_status"], r["new_status"], r["changed_at"])
+    return [StatusChange(r["order_id"], r["old_status"], r["new_status"], r["changed_at"],
+                         r["comment"])
             for r in rows]
 
 
