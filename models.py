@@ -1,14 +1,7 @@
-"""Моделі предметної області: Client, Order, PrintJob, PriceItem.
-
-Класи відповідають діаграмі docs/class-diagram.png. Робота з базою даних
-буде додана на наступних етапах, тут описані лише дані та поведінка об'єктів.
-"""
-
-from dataclasses import dataclass, field
 from datetime import date
 from typing import List, Optional
 
-# Статуси замовлення (див. docs/requirements.md, BR-5)
+# Статуси замовлення (docs/requirements.md, BR-5)
 STATUS_NEW = "new"
 STATUS_IN_PROGRESS = "in_progress"
 STATUS_READY = "ready"
@@ -27,17 +20,27 @@ STATUS_LABELS = {
 }
 
 # Категорії прайсу
-PRICE_CATEGORIES = ("paper", "format", "color")
+CATEGORY_PAPER = "paper"
+CATEGORY_FORMAT = "format"
+CATEGORY_COLOR = "color"
+PRICE_CATEGORIES = (CATEGORY_PAPER, CATEGORY_FORMAT, CATEGORY_COLOR)
+
+CATEGORY_LABELS = {
+    CATEGORY_PAPER: "папір",
+    CATEGORY_FORMAT: "формат",
+    CATEGORY_COLOR: "кольоровість",
+}
 
 
-@dataclass
 class Client:
-    """Клієнт друкарні."""
+    """Клієнт друкарні (таблиця clients)."""
 
-    name: str
-    phone: str
-    email: Optional[str] = None
-    id: Optional[int] = None
+    def __init__(self, name: str, phone: str, email: Optional[str] = None,
+                 id: Optional[int] = None) -> None:
+        self.id: Optional[int] = id
+        self.name: str = name
+        self.phone: str = phone
+        self.email: Optional[str] = email
 
     def validate(self) -> None:
         """Ім'я та телефон обов'язкові (BR-1)."""
@@ -47,25 +50,31 @@ class Client:
             raise ValueError("Телефон клієнта не може бути порожнім.")
 
     def __str__(self) -> str:
-        text = f"#{self.id} {self.name}, тел. {self.phone}"
+        text = f"Клієнт #{self.id}: {self.name}, тел. {self.phone}"
         if self.email:
             text += f", {self.email}"
         return text
 
+    def __repr__(self) -> str:
+        return f"Client(id={self.id!r}, name={self.name!r}, phone={self.phone!r})"
 
-@dataclass
+
 class PriceItem:
-    """Рядок прайсу: ціна одиниці паперу, формату або кольоровості."""
+    """Рядок прайсу: ціна одиниці паперу, формату або кольоровості (таблиця price_items)."""
 
-    category: str
-    name: str
-    unit_price: float
-    id: Optional[int] = None
+    def __init__(self, category: str, name: str, unit_price: float,
+                 id: Optional[int] = None) -> None:
+        self.id: Optional[int] = id
+        self.category: str = category
+        self.name: str = name
+        self.unit_price: float = unit_price
 
     def validate(self) -> None:
+        """Допустима категорія, непорожня назва, невід'ємна ціна."""
         if self.category not in PRICE_CATEGORIES:
             raise ValueError(
-                f"Невідома категорія '{self.category}'. Допустимо: {', '.join(PRICE_CATEGORIES)}."
+                f"Невідома категорія '{self.category}'. "
+                f"Допустимо: {', '.join(PRICE_CATEGORIES)}."
             )
         if not self.name or not self.name.strip():
             raise ValueError("Назва позиції прайсу не може бути порожньою.")
@@ -75,32 +84,42 @@ class PriceItem:
     def __str__(self) -> str:
         return f"{self.name}: {self.unit_price:.2f}"
 
+    def __repr__(self) -> str:
+        return (f"PriceItem(id={self.id!r}, category={self.category!r}, "
+                f"name={self.name!r}, unit_price={self.unit_price!r})")
 
-@dataclass
+
 class PrintJob:
-    """Позиція друку в замовленні (флаєри, візитки тощо)."""
+    """Позиція друку в замовленні (таблиця print_jobs)."""
 
-    order_id: Optional[int]
-    product_type: str
-    quantity: int
-    paper_id: Optional[int] = None
-    format_id: Optional[int] = None
-    color_id: Optional[int] = None
-    unit_price: float = 0.0
-    price: float = 0.0
-    id: Optional[int] = None
+    def __init__(self, order_id: Optional[int], product_type: str, quantity: int,
+                 paper_id: Optional[int] = None, format_id: Optional[int] = None,
+                 color_id: Optional[int] = None, unit_price: float = 0.0,
+                 price: float = 0.0, id: Optional[int] = None) -> None:
+        self.id: Optional[int] = id
+        self.order_id: Optional[int] = order_id
+        self.product_type: str = product_type
+        self.paper_id: Optional[int] = paper_id
+        self.format_id: Optional[int] = format_id
+        self.color_id: Optional[int] = color_id
+        self.quantity: int = quantity
+        self.unit_price: float = unit_price
+        self.price: float = price
 
     def validate(self) -> None:
-        """Тираж — ціле число від 1 (BR-3)."""
+        """Вид продукції обов'язковий; тираж - ціле число від 1 (BR-3)."""
         if not self.product_type or not self.product_type.strip():
             raise ValueError("Вкажіть вид продукції.")
-        if not isinstance(self.quantity, int) or self.quantity < 1:
+        if isinstance(self.quantity, bool) or not isinstance(self.quantity, int) \
+                or self.quantity < 1:
             raise ValueError("Тираж має бути цілим числом не менше 1.")
 
     def calculate_price(self, paper: PriceItem, fmt: PriceItem, color: PriceItem) -> float:
-        """(папір + формат + кольоровість) x тираж (BR-4)."""
+        """Вартість = (папір + формат + кольоровість) x тираж (BR-4)."""
         if (paper.category, fmt.category, color.category) != PRICE_CATEGORIES:
-            raise ValueError("Параметри мають бути з категорій: папір, формат, кольоровість.")
+            raise ValueError(
+                "Параметри мають бути з категорій: папір, формат, кольоровість (у цьому порядку)."
+            )
         self.validate()
         self.paper_id, self.format_id, self.color_id = paper.id, fmt.id, color.id
         self.unit_price = round(paper.unit_price + fmt.unit_price + color.unit_price, 2)
@@ -108,31 +127,45 @@ class PrintJob:
         return self.price
 
     def describe(self) -> str:
-        return f"{self.product_type}, тираж {self.quantity}, вартість {self.price:.2f}"
+        """Короткий опис позиції для виводу (UC6)."""
+        return (f"{self.product_type}, тираж {self.quantity} шт., "
+                f"{self.unit_price:.2f} за одиницю, вартість {self.price:.2f}")
+
+    def __str__(self) -> str:
+        return f"Позиція #{self.id}: {self.describe()}"
+
+    def __repr__(self) -> str:
+        return (f"PrintJob(id={self.id!r}, order_id={self.order_id!r}, "
+                f"product_type={self.product_type!r}, quantity={self.quantity!r})")
 
 
-@dataclass
 class Order:
-    """Замовлення клієнта. Складається з позицій друку (композиція)."""
+    """Замовлення клієнта (таблиця orders). Містить позиції друку (композиція)."""
 
-    client_id: int
-    deadline: date
-    created_at: date = field(default_factory=date.today)
-    status: str = STATUS_NEW
-    total_price: float = 0.0
-    id: Optional[int] = None
-    # Позиції зберігаються в пам'яті разом із замовленням; у БД це таблиця print_jobs.
-    jobs: List[PrintJob] = field(default_factory=list, repr=False)
-
-    def __post_init__(self) -> None:
-        if self.deadline < self.created_at:
+    def __init__(self, client_id: int, deadline: date, created_at: Optional[date] = None,
+                 status: str = STATUS_NEW, total_price: float = 0.0,
+                 id: Optional[int] = None) -> None:
+        if created_at is None:
+            created_at = date.today()
+        if deadline < created_at:
             raise ValueError("Термін виконання не може бути раніше дати створення.")
+        if status not in STATUS_LABELS:
+            raise ValueError(f"Невідомий статус '{status}'.")
+        self.id: Optional[int] = id
+        self.client_id: int = client_id
+        self.created_at: date = created_at
+        self.deadline: date = deadline
+        self.status: str = status
+        self.total_price: float = total_price
+        # Позиції зберігаються в пам'яті разом із замовленням (у БД - таблиця print_jobs).
+        self.jobs: List[PrintJob] = []
 
     def can_edit(self) -> bool:
-        """Позиції можна змінювати лише у статусі 'нове' (BR-2)."""
+        """Позиції можна додавати лише у статусі 'нове' (BR-2)."""
         return self.status == STATUS_NEW
 
     def add_job(self, job: PrintJob) -> None:
+        """Додає позицію до замовлення й перераховує суму (UC3)."""
         if not self.can_edit():
             raise ValueError("Замовлення вже в роботі, додати позицію не можна.")
         job.order_id = self.id
@@ -140,6 +173,7 @@ class Order:
         self.recalc_total()
 
     def recalc_total(self) -> float:
+        """Сума цін усіх позицій (UC4, BR-4)."""
         self.total_price = round(sum(job.price for job in self.jobs), 2)
         return self.total_price
 
@@ -148,14 +182,17 @@ class Order:
         if new_status not in STATUS_FLOW:
             raise ValueError(f"Невідомий статус '{new_status}'.")
         if self.status not in STATUS_FLOW:
-            raise ValueError(f"Зі статусу '{STATUS_LABELS[self.status]}' змінити статус не можна.")
-        expected_index = STATUS_FLOW.index(self.status) + 1
-        if expected_index >= len(STATUS_FLOW) or STATUS_FLOW[expected_index] != new_status:
-            allowed = STATUS_FLOW[expected_index] if expected_index < len(STATUS_FLOW) else None
-            if allowed is None:
-                raise ValueError("Замовлення вже видане, далі змінювати статус не можна.")
             raise ValueError(
-                f"Не можна перейти зі '{STATUS_LABELS[self.status]}' у '{STATUS_LABELS[new_status]}'. "
+                f"Зі статусу '{STATUS_LABELS[self.status]}' змінити статус не можна."
+            )
+        next_index = STATUS_FLOW.index(self.status) + 1
+        if next_index >= len(STATUS_FLOW):
+            raise ValueError("Замовлення вже видане, далі змінювати статус не можна.")
+        allowed = STATUS_FLOW[next_index]
+        if new_status != allowed:
+            raise ValueError(
+                f"Не можна перейти зі '{STATUS_LABELS[self.status]}' "
+                f"у '{STATUS_LABELS[new_status]}'. "
                 f"Допустимий наступний статус: '{STATUS_LABELS[allowed]}'."
             )
         if new_status == STATUS_IN_PROGRESS and not self.jobs:
@@ -167,3 +204,14 @@ class Order:
         if self.status != STATUS_NEW:
             raise ValueError("Скасувати можна лише замовлення зі статусом 'нове'.")
         self.status = STATUS_CANCELLED
+
+    def __str__(self) -> str:
+        return (f"Замовлення #{self.id}: клієнт #{self.client_id}, "
+                f"створено {self.created_at.isoformat()}, "
+                f"термін {self.deadline.isoformat()}, "
+                f"статус '{STATUS_LABELS[self.status]}', "
+                f"позицій {len(self.jobs)}, вартість {self.total_price:.2f}")
+
+    def __repr__(self) -> str:
+        return (f"Order(id={self.id!r}, client_id={self.client_id!r}, "
+                f"status={self.status!r}, total_price={self.total_price!r})")
