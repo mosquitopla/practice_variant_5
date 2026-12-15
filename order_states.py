@@ -158,6 +158,18 @@ STATUS_LABELS = {code: state.label for code, state in STATES.items()}
 ALLOWED_TRANSITIONS = {code: state.next_codes for code, state in STATES.items()}
 
 
+def codes_where(predicate) -> Tuple[str, ...]:
+    """Коди статусів, стани яких задовольняють умову (наприклад, can_delete)."""
+    return tuple(code for code, state in STATES.items() if predicate(state))
+
+
+# Групи статусів для SQL-запитів. Вони виводяться зі станів, тому правила
+# («що можна видаляти», «що закрите») записані лише в одному місці.
+EDITABLE_CODES = codes_where(lambda state: state.can_edit())
+DELETABLE_CODES = codes_where(lambda state: state.can_delete())
+CLOSED_CODES = codes_where(lambda state: state.is_closed())
+
+
 def state_for(code: str) -> OrderState:
     """Об'єкт-стан за кодом статусу. Невідомий код дає ValueError."""
     try:

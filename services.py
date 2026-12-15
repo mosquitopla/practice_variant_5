@@ -1,128 +1,17 @@
-import math
-import re
-from datetime import date, timedelta
 from typing import Optional
 
 import database
+from console_io import (
+    CANCEL_HINT, ask, ask_date, ask_int, ask_search_text, ask_sort, confirm, parse_float, parse_int,
+)
 from models import (
     CATEGORY_COLOR, CATEGORY_FORMAT, CATEGORY_LABELS, CATEGORY_PAPER,
-    COMMENT_MAX_LENGTH, NAME_MAX_LENGTH, PRICE_CATEGORIES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
+    COMMENT_MAX_LENGTH, PRICE_CATEGORIES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
     STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NEW, STATUS_READY,
     Client, Order, PriceItem, PrintJob, check_deadline_range, check_plain_text,
 )
 
 NOT_IMPLEMENTED_MESSAGE = "Функція буде реалізована пізніше."
-CANCEL_HINT = "(порожній ввід - скасувати)"
-
-
-# --------------------------------------------------------------------------
-# Допоміжні функції введення
-# --------------------------------------------------------------------------
-
-def _ask(prompt: str) -> str:
-    return input(prompt).strip()
-
-
-def _short(raw: str, limit: int = 30) -> str:
-    """Скорочує довгий ввід для повідомлення про помилку."""
-    text = raw if raw.isprintable() else repr(raw)
-    return text if len(text) <= limit else text[:limit] + "..."
-
-
-_INT_RE = re.compile(r"-?[0-9]+")
-MAX_INT_DIGITS = 18          # більше не поміщається в INTEGER SQLite
-
-
-def _parse_int(raw: str) -> Optional[int]:
-    """Перетворює рядок на ціле число; при помилці виводить повідомлення і дає None.
-
-    Приймає лише ASCII-цифри з необов'язковим мінусом: «--1», «1e3», «١٢» відхиляються.
-    Занадто довгі числа відхиляються до перетворення, бо не вміщаються в INTEGER SQLite.
-    """
-    if not _INT_RE.fullmatch(raw):
-        print(f"Помилка: '{_short(raw)}' не є цілим числом.")
-        return None
-    if len(raw.lstrip("-")) > MAX_INT_DIGITS:
-        print("Помилка: число занадто велике.")
-        return None
-    return int(raw)
-
-
-def _parse_float(raw: str) -> Optional[float]:
-    """Перетворює рядок на скінченне число (кома або крапка); при помилці виводить
-    повідомлення. NaN, inf, арабські цифри та екзотичні формати відхиляються."""
-    text = raw.replace(",", ".")
-    if not (raw.isascii() and re.fullmatch(r"-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]{1,3})?", text)):
-        print(f"Помилка: '{_short(raw)}' не є числом.")
-        return None
-    value = float(text)
-    if not math.isfinite(value):
-        print("Помилка: число занадто велике.")
-        return None
-    return value + 0.0       # -0 стає 0
-
-
-def _ask_int(prompt: str) -> Optional[int]:
-    """Читає ціле число. Повертає None і виводить помилку, якщо ввід некоректний."""
-    raw = _ask(prompt)
-    if not raw:
-        print("Операцію скасовано.")
-        return None
-    return _parse_int(raw)
-
-
-def _ask_date(prompt: str) -> Optional[date]:
-    raw = _ask(prompt)
-    if not raw:
-        print("Операцію скасовано.")
-        return None
-    try:
-        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
-            raise ValueError
-        return date.fromisoformat(raw)
-    except ValueError:
-        print(f"Помилка: '{_short(raw)}' не є датою у форматі РРРР-ММ-ДД (наприклад, 2026-12-31).")
-        return None
-
-
-def _ask_search_text(prompt: str) -> Optional[str]:
-    """Текст пошуку: порожній рядок означає «без пошуку» (повертається ''); для
-    некоректного тексту (керівні символи, задовгий) виводиться помилка і дається None."""
-    raw = _ask(prompt)
-    try:
-        check_plain_text(raw, "Текст пошуку", NAME_MAX_LENGTH)
-    except ValueError as error:
-        print(f"Помилка: {error}")
-        return None
-    return raw
-
-
-def _ask_sort(options) -> Optional[tuple]:
-    """Запитує поле й напрям сортування. options: список (ключ, назва).
-    Повертає (ключ, за_спаданням) або None при некоректному виборі.
-    Порожній ввід: перше поле зі списку, за зростанням."""
-    menu = ", ".join(f"{i} - {label}" for i, (_, label) in enumerate(options, start=1))
-    raw = _ask(f"Сортувати за: {menu} (Enter - {options[0][1]}): ")
-    key = options[0][0]
-    if raw:
-        number = _parse_int(raw)
-        if number is None:
-            return None
-        if not 1 <= number <= len(options):
-            print(f"Помилка: оберіть число від 1 до {len(options)}.")
-            return None
-        key = options[number - 1][0]
-    raw = _ask("Напрям: 1 - за зростанням, 2 - за спаданням (Enter - за зростанням): ")
-    descending = False
-    if raw:
-        number = _parse_int(raw)
-        if number is None:
-            return None
-        if number not in (1, 2):
-            print("Помилка: оберіть 1 або 2.")
-            return None
-        descending = number == 2
-    return key, descending
 
 
 CLIENT_SORT_OPTIONS = [("id", "номером"), ("name", "іменем"), ("phone", "телефоном")]
@@ -169,9 +58,9 @@ def _print_order(order: Order, client_names: dict, history=None) -> None:
 def add_client(connection) -> None:
     """UC1. Додати нового клієнта (INSERT у clients)."""
     print("=== Новий клієнт ===")
-    name = _ask("Ім'я або назва компанії: ")
-    phone = _ask("Телефон: ")
-    email = _ask("Email (необов'язково): ") or None
+    name = ask("Ім'я або назва компанії: ")
+    phone = ask("Телефон: ")
+    email = ask("Email (необов'язково): ") or None
 
     client = Client(name, phone, email)
     try:
@@ -189,10 +78,10 @@ def show_clients(connection) -> None:
     if not database.get_clients(connection):
         print("Список клієнтів порожній. Додайте клієнта через пункт 1.")
         return
-    text = _ask_search_text("Пошук за іменем, телефоном або email (Enter - усі): ")
+    text = ask_search_text("Пошук за іменем, телефоном або email (Enter - усі): ")
     if text is None:
         return
-    chosen = _ask_sort(CLIENT_SORT_OPTIONS)
+    chosen = ask_sort(CLIENT_SORT_OPTIONS)
     if chosen is None:
         return
     sort, descending = chosen
@@ -217,14 +106,14 @@ def create_order(connection) -> None:
         return
     print("=== Нове замовлення ===")
     _print_clients(clients)
-    client_id = _ask_int(f"Номер клієнта {CANCEL_HINT}: ")
+    client_id = ask_int(f"Номер клієнта {CANCEL_HINT}: ")
     if client_id is None:
         return
     if database.get_client(connection, client_id) is None:
         print(f"Помилка: клієнта з номером {client_id} не знайдено.")
         return
 
-    deadline = _ask_date("Термін виконання (РРРР-ММ-ДД): ")
+    deadline = ask_date("Термін виконання (РРРР-ММ-ДД): ")
     if deadline is None:
         return
     try:
@@ -238,13 +127,13 @@ def create_order(connection) -> None:
     print("Додайте до нього позиції друку через пункт 4.")
 
 
-def _choose_price_item(connection, category: str) -> Optional[PriceItem]:
+def _pick_price_item(connection, category: str) -> Optional[PriceItem]:
     """Показує варіанти прайсу однієї категорії і просить обрати номер."""
     items = database.get_price_items(connection, category)
     print(f"\nОберіть {CATEGORY_LABELS[category]}:")
     for item in items:
         print(f"  {item.id}. {item}")
-    item_id = _ask_int("Номер: ")
+    item_id = ask_int("Номер: ")
     if item_id is None:
         return None
     for item in items:
@@ -267,7 +156,7 @@ def add_print_job(connection) -> None:
     for order in editable:
         print(f"  #{order.id}: {names.get(order.client_id, '?')}, "
               f"термін {order.deadline.isoformat()}, вартість {order.total_price:.2f}")
-    order_id = _ask_int(f"Номер замовлення {CANCEL_HINT}: ")
+    order_id = ask_int(f"Номер замовлення {CANCEL_HINT}: ")
     if order_id is None:
         return
     order = database.get_order(connection, order_id)
@@ -278,17 +167,17 @@ def add_print_job(connection) -> None:
         print("Помилка: замовлення вже в роботі, додати позицію не можна.")
         return
 
-    product_type = _ask("Вид продукції (наприклад, флаєри): ")
-    paper = _choose_price_item(connection, CATEGORY_PAPER)
+    product_type = ask("Вид продукції (наприклад, флаєри): ")
+    paper = _pick_price_item(connection, CATEGORY_PAPER)
     if paper is None:
         return
-    fmt = _choose_price_item(connection, CATEGORY_FORMAT)
+    fmt = _pick_price_item(connection, CATEGORY_FORMAT)
     if fmt is None:
         return
-    color = _choose_price_item(connection, CATEGORY_COLOR)
+    color = _pick_price_item(connection, CATEGORY_COLOR)
     if color is None:
         return
-    quantity = _ask_int("Тираж (ціле число від 1): ")
+    quantity = ask_int("Тираж (ціле число від 1): ")
     if quantity is None:
         return
 
@@ -307,14 +196,24 @@ def add_print_job(connection) -> None:
 FILTER_STATUSES = STATUS_FLOW + [STATUS_CANCELLED]
 
 
+def _describe_filters(text, status) -> list:
+    """Заповнені умови пошуку у вигляді рядків для повідомлень (порожні пропускаються)."""
+    conditions = []
+    if text:
+        conditions.append(f"текст '{text}'")
+    if status:
+        conditions.append(f"статус '{STATUS_LABELS[status]}'")
+    return conditions
+
+
 def find_orders(connection) -> None:
     """UC6. Переглянути замовлення (SELECT з orders, print_jobs, clients)."""
-    text = _ask_search_text("Пошук за іменем клієнта або видом продукції (Enter - без пошуку): ")
+    text = ask_search_text("Пошук за іменем клієнта або видом продукції (Enter - без пошуку): ")
     if text is None:
         return
     print("Статуси: " + ", ".join(
         f"{i}={STATUS_LABELS[s]}" for i, s in enumerate(FILTER_STATUSES, start=1)))
-    raw = _ask("Номер статусу для фільтра (Enter - показати всі): ")
+    raw = ask("Номер статусу для фільтра (Enter - показати всі): ")
     status = None
     if raw:
         if not (raw.isascii() and raw.isdecimal() and len(raw) <= 3
@@ -322,30 +221,21 @@ def find_orders(connection) -> None:
             print(f"Помилка: введіть число від 1 до {len(FILTER_STATUSES)} або залиште порожнім.")
             return
         status = FILTER_STATUSES[int(raw) - 1]
-    chosen = _ask_sort(ORDER_SORT_OPTIONS)
+    chosen = ask_sort(ORDER_SORT_OPTIONS)
     if chosen is None:
         return
     sort, descending = chosen
 
     orders = database.search_orders(connection, text, status, sort, descending)
     if not orders:
-        conditions = []
-        if text:
-            conditions.append(f"текст '{text}'")
-        if status:
-            conditions.append(f"статус '{STATUS_LABELS[status]}'")
+        conditions = _describe_filters(text, status)
         if conditions:
             print("За умовами (" + ", ".join(conditions) + ") замовлень не знайдено.")
         else:
             print("Список замовлень порожній. Створіть замовлення через пункт 3.")
         return
     names = database.get_client_names(connection)
-    conditions = []
-    if text:
-        conditions.append(f"текст '{text}'")
-    if status:
-        conditions.append(f"статус '{STATUS_LABELS[status]}'")
-    shown = ", ".join(conditions) if conditions else "без фільтрів"
+    shown = ", ".join(_describe_filters(text, status)) or "без фільтрів"
     print(f"=== Замовлення ({len(orders)}): {shown} ===")
     for order in orders:
         _print_order(order, names, database.get_status_history(connection, order.id))
@@ -358,15 +248,6 @@ def find_orders(connection) -> None:
 # існує, виводиться повідомлення і нічого не змінюється. Після зміни дані
 # читаються з БД заново, щоб показати те, що справді збережено.
 # --------------------------------------------------------------------------
-
-def _confirm(question: str) -> bool:
-    """Підтвердження небезпечної дії: потрібно ввести 'так'."""
-    answer = _ask(f"{question} Введіть 'так' для підтвердження: ").lower()
-    if answer in ("так", "т", "y", "yes"):
-        return True
-    print("Операцію скасовано, дані не змінено.")
-    return False
-
 
 def _order_line(order: Order, names: dict) -> str:
     return (f"  #{order.id}: {names.get(order.client_id, '?')}, "
@@ -382,7 +263,7 @@ def _pick_client(connection) -> Optional[Client]:
         print("Список клієнтів порожній. Додайте клієнта через пункт 1.")
         return None
     _print_clients(clients)
-    client_id = _ask_int(f"Номер клієнта {CANCEL_HINT}: ")
+    client_id = ask_int(f"Номер клієнта {CANCEL_HINT}: ")
     if client_id is None:
         return None
     client = database.get_client(connection, client_id)
@@ -400,7 +281,7 @@ def _pick_order(connection) -> Optional[Order]:
     names = database.get_client_names(connection)
     for order in orders:
         print(_order_line(order, names))
-    order_id = _ask_int(f"Номер замовлення {CANCEL_HINT}: ")
+    order_id = ask_int(f"Номер замовлення {CANCEL_HINT}: ")
     if order_id is None:
         return None
     order = database.get_order(connection, order_id)
@@ -416,7 +297,7 @@ def _pick_job(order: Order) -> Optional[PrintJob]:
         return None
     for job in order.jobs:
         print(f"  {job}")
-    job_id = _ask_int(f"Номер позиції {CANCEL_HINT}: ")
+    job_id = ask_int(f"Номер позиції {CANCEL_HINT}: ")
     if job_id is None:
         return None
     for job in order.jobs:
@@ -444,9 +325,9 @@ def edit_client(connection) -> None:
         return
     print(f"Поточні дані: {client}")
     print("Enter - залишити без змін; для email '-' очищає поле.")
-    name = _ask(f"Ім'я [{client.name}]: ") or client.name
-    phone = _ask(f"Телефон [{client.phone}]: ") or client.phone
-    raw_email = _ask(f"Email [{client.email or 'немає'}]: ")
+    name = ask(f"Ім'я [{client.name}]: ") or client.name
+    phone = ask(f"Телефон [{client.phone}]: ") or client.phone
+    raw_email = ask(f"Email [{client.email or 'немає'}]: ")
     email = None if raw_email == "-" else (raw_email or client.email)
 
     changed = Client(name, phone, email, id=client.id)
@@ -470,7 +351,7 @@ def delete_client(connection) -> None:
         print(f"Помилка: клієнта видалити не можна: у нього є замовлення ({orders_count}). "
               "Спочатку видаліть їх.")
         return
-    if not _confirm(f"Видалити {client}?"):
+    if not confirm(f"Видалити {client}?"):
         return
     try:
         database.delete_client(connection, client.id)
@@ -490,7 +371,7 @@ def edit_order(connection) -> None:
     if order is None:
         return
     print(f"Поточний термін виконання: {order.deadline.isoformat()}")
-    deadline = _ask_date("Новий термін (РРРР-ММ-ДД): ")
+    deadline = ask_date("Новий термін (РРРР-ММ-ДД): ")
     if deadline is None:
         return
     try:
@@ -514,7 +395,7 @@ def delete_order(connection) -> None:
               "не можна: видаляти можна лише нові або скасовані.")
         return
     print(order)
-    if not _confirm(f"Видалити замовлення #{order.id} разом з позиціями ({len(order.jobs)})?"):
+    if not confirm(f"Видалити замовлення #{order.id} разом з позиціями ({len(order.jobs)})?"):
         return
     try:
         database.delete_order(connection, order.id)
@@ -541,11 +422,11 @@ def edit_print_job(connection) -> None:
         return
     print("Enter - залишити без змін. Параметри друку (папір, формат, кольоровість) "
           "не змінюються: для цього видаліть позицію й додайте нову.")
-    product_type = _ask(f"Вид продукції [{job.product_type}]: ") or None
-    raw_quantity = _ask(f"Тираж [{job.quantity}]: ")
+    product_type = ask(f"Вид продукції [{job.product_type}]: ") or None
+    raw_quantity = ask(f"Тираж [{job.quantity}]: ")
     quantity = None
     if raw_quantity:
-        quantity = _parse_int(raw_quantity)
+        quantity = parse_int(raw_quantity)
         if quantity is None:
             return
     try:
@@ -572,7 +453,7 @@ def delete_print_job(connection) -> None:
     job = _pick_job(order)
     if job is None:
         return
-    if not _confirm(f"Видалити {job}?"):
+    if not confirm(f"Видалити {job}?"):
         return
     try:
         order.remove_job(job.id)
@@ -593,14 +474,14 @@ def add_price_item(connection) -> None:
     categories = list(PRICE_CATEGORIES)
     for number, category in enumerate(categories, start=1):
         print(f"  {number}. {CATEGORY_LABELS[category]}")
-    number = _ask_int(f"Категорія {CANCEL_HINT}: ")
+    number = ask_int(f"Категорія {CANCEL_HINT}: ")
     if number is None:
         return
     if not 1 <= number <= len(categories):
         print(f"Помилка: оберіть число від 1 до {len(categories)}.")
         return
-    name = _ask("Назва: ")
-    price = _parse_float(_ask("Ціна за одиницю: "))
+    name = ask("Назва: ")
+    price = parse_float(ask("Ціна за одиницю: "))
     if price is None:
         return
     item = PriceItem(categories[number - 1], name, price)
@@ -617,7 +498,7 @@ def edit_price_item(connection) -> None:
     """UPDATE рядка прайсу: назва і ціна (категорія незмінна)."""
     print("=== Редагування прайсу ===")
     _print_price_list(database.get_price_items(connection))
-    item_id = _ask_int(f"Номер рядка прайсу {CANCEL_HINT}: ")
+    item_id = ask_int(f"Номер рядка прайсу {CANCEL_HINT}: ")
     if item_id is None:
         return
     item = database.get_price_item(connection, item_id)
@@ -625,11 +506,11 @@ def edit_price_item(connection) -> None:
         print(f"Помилка: рядка прайсу з номером {item_id} не знайдено.")
         return
     print("Enter - залишити без змін.")
-    name = _ask(f"Назва [{item.name}]: ") or item.name
-    raw_price = _ask(f"Ціна [{item.unit_price:.2f}]: ")
+    name = ask(f"Назва [{item.name}]: ") or item.name
+    raw_price = ask(f"Ціна [{item.unit_price:.2f}]: ")
     price = item.unit_price
     if raw_price:
-        price = _parse_float(raw_price)
+        price = parse_float(raw_price)
         if price is None:
             return
     changed = PriceItem(item.category, name, price, id=item.id)
@@ -647,7 +528,7 @@ def delete_price_item(connection) -> None:
     """DELETE рядка прайсу. Заборонено, якщо він використовується в позиціях друку."""
     print("=== Видалення рядка прайсу ===")
     _print_price_list(database.get_price_items(connection))
-    item_id = _ask_int(f"Номер рядка прайсу {CANCEL_HINT}: ")
+    item_id = ask_int(f"Номер рядка прайсу {CANCEL_HINT}: ")
     if item_id is None:
         return
     item = database.get_price_item(connection, item_id)
@@ -659,7 +540,7 @@ def delete_price_item(connection) -> None:
         print(f"Помилка: рядок прайсу видалити не можна: він використовується "
               f"в позиціях друку ({used}).")
         return
-    if not _confirm(f"Видалити '{item}'?"):
+    if not confirm(f"Видалити '{item}'?"):
         return
     try:
         database.delete_price_item(connection, item.id)
@@ -749,7 +630,7 @@ def change_order_status(connection) -> None:
     names = database.get_client_names(connection)
     for item in in_work:
         print(_order_line(item, names))
-    order_id = _ask_int(f"Номер замовлення {CANCEL_HINT}: ")
+    order_id = ask_int(f"Номер замовлення {CANCEL_HINT}: ")
     if order_id is None:
         return
     order = database.get_order(connection, order_id)
@@ -767,12 +648,13 @@ def change_order_status(connection) -> None:
     _print_order(order, names, database.get_status_history(connection, order.id))
 
     old_status = order.status
-    next_status = STATUS_FLOW[STATUS_FLOW.index(old_status) + 1]
+    # Наступний крок процесу: перший дозволений перехід, що не є скасуванням.
+    next_status = next(code for code in order.allowed_next() if code != STATUS_CANCELLED)
     targets = ", ".join(f"'{STATUS_LABELS[t]}'" for t in order.allowed_next())
     print(f"Дозволені переходи зі статусу '{STATUS_LABELS[old_status]}': {targets}.")
     print("Доступні дії:")
     print(f"  1. {STATUS_ACTION_LABELS[next_status]}")
-    number = _ask_int(f"Дія {CANCEL_HINT}: ")
+    number = ask_int(f"Дія {CANCEL_HINT}: ")
     if number is None:
         return
     if number != 1:
@@ -787,7 +669,7 @@ def change_order_status(connection) -> None:
         print(f"Помилка: {error}")
         return
 
-    if not _confirm(CONFIRM_TEXT[next_status].format(id=order.id)):
+    if not confirm(CONFIRM_TEXT[next_status].format(id=order.id)):
         return
     try:
         database.update_order_status(connection, order.id, old_status, order.status)
@@ -816,7 +698,7 @@ def close_order(connection) -> None:
     names = database.get_client_names(connection)
     for item in orders:
         print(_order_line(item, names))
-    order_id = _ask_int(f"Номер замовлення {CANCEL_HINT}: ")
+    order_id = ask_int(f"Номер замовлення {CANCEL_HINT}: ")
     if order_id is None:
         return
     order = database.get_order(connection, order_id)
@@ -828,7 +710,7 @@ def close_order(connection) -> None:
     print("Доступні дії:")
     print("  1. Видати клієнту (завершити виконання)")
     print("  2. Скасувати замовлення")
-    number = _ask_int(f"Дія {CANCEL_HINT}: ")
+    number = ask_int(f"Дія {CANCEL_HINT}: ")
     if number is None:
         return
     if number not in (1, 2):
@@ -844,13 +726,13 @@ def close_order(connection) -> None:
         return
 
     if number == 1:
-        note = _ask("Коментар до видачі (необов'язково): ")
+        note = ask("Коментар до видачі (необов'язково): ")
         comment = note or None
         question = f"Видати замовлення #{order.id} клієнту? Після цього воно закривається."
         headline = (f"замовлення #{order.id} видано клієнту "
                     f"(статус '{STATUS_LABELS[old_status]}' -> 'видане').")
     else:
-        reason = _ask("Причина скасування (обов'язково): ")
+        reason = ask("Причина скасування (обов'язково): ")
         if not reason:
             print("Помилка: вкажіть причину скасування.")
             return
@@ -866,7 +748,7 @@ def close_order(connection) -> None:
         print(f"Помилка: {error}")
         return
 
-    if not _confirm(question):
+    if not confirm(question):
         return
     try:
         database.update_order_status(
@@ -876,74 +758,3 @@ def close_order(connection) -> None:
         return
     saved = database.get_order(connection, order.id)
     _print_process_result(connection, saved, headline)
-
-
-# --------------------------------------------------------------------------
-# Приклади об'єктів (без БД)
-# --------------------------------------------------------------------------
-
-def create_sample_objects():
-    """Створює приклади об'єктів усіх чотирьох класів (без збереження в БД).
-
-    Повертає кортеж (клієнт, прайс, замовлення).
-    """
-    client = Client("Іван Петренко", "+380501112233", "ivan@example.com", id=1)
-
-    price = {
-        "paper": PriceItem(CATEGORY_PAPER, "Офсетний 80 г/м2", 2.00, id=1),
-        "format": PriceItem(CATEGORY_FORMAT, "A5", 1.50, id=2),
-        "color": PriceItem(CATEGORY_COLOR, "Кольоровий 4+0", 3.00, id=3),
-        "paper_glossy": PriceItem(CATEGORY_PAPER, "Крейдований 130 г/м2", 3.50, id=4),
-        "format_a6": PriceItem(CATEGORY_FORMAT, "A6", 0.70, id=5),
-        "color_bw": PriceItem(CATEGORY_COLOR, "Чорно-білий", 1.00, id=6),
-    }
-
-    order = Order(client_id=client.id, deadline=date.today() + timedelta(days=5), id=1)
-
-    flyers = PrintJob(order_id=None, product_type="Флаєри", quantity=100, id=1)
-    flyers.calculate_price(price["paper"], price["format"], price["color"])
-    order.add_job(flyers)
-
-    cards = PrintJob(order_id=None, product_type="Візитки", quantity=500, id=2)
-    cards.calculate_price(price["paper_glossy"], price["format_a6"], price["color_bw"])
-    order.add_job(cards)
-
-    return client, price, order
-
-
-def demo_models() -> None:
-    """Показує створення об'єктів і виклик методів усіх класів."""
-    client, price, order = create_sample_objects()
-
-    print("--- Створені об'єкти ---")
-    print(client)
-    for item in price.values():
-        print(f"{item.category:>7}: {item}")
-    for job in order.jobs:
-        print(job)
-    print(order)
-
-    print("\n--- Життєвий цикл замовлення ---")
-    print("can_edit() у статусі 'нове':", order.can_edit())
-    for status in (STATUS_IN_PROGRESS, STATUS_READY, STATUS_DELIVERED):
-        order.change_status(status)
-        print("->", order)
-    print("can_edit() після видачі:", order.can_edit())
-
-    print("\n--- Приклади відхилених дій ---")
-    attempts = [
-        ("порожнє ім'я клієнта", lambda: Client("", "123").validate()),
-        ("тираж 0", lambda: PrintJob(None, "Плакати", 0).validate()),
-        ("позиція в видане замовлення", lambda: order.add_job(PrintJob(None, "Y", 1))),
-        ("термін раніше дати створення",
-         lambda: Order(1, date.today() - timedelta(days=1))),
-    ]
-    for label, action in attempts:
-        try:
-            action()
-        except ValueError as error:
-            print(f"відхилено ({label}): {error}")
-
-
-if __name__ == "__main__":
-    demo_models()

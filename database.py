@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from models import (
-    CATEGORY_LABELS, STATUS_LABELS, Client, Order, PriceItem, PrintJob, StatusChange,
-    check_transition,
+    CATEGORY_LABELS, CLOSED_CODES, DELETABLE_CODES, STATUS_LABELS, Client, Order, PriceItem,
+    PrintJob, StatusChange, check_transition, state_for,
 )
 
 # Шлях до файлу БД. Можна змінити змінною середовища PRINTSHOP_DB (зручно для тестів).
@@ -295,6 +295,11 @@ ORDER_SORTS = {
 _PHONE_DIGITS = "replace(replace(replace(replace(phone, ' ', ''), '-', ''), '(', ''), ')', '')"
 
 
+def _placeholders(values) -> str:
+    """'?, ?, ?' для SQL-умови IN (...) за кількістю значень (самі значення передаються окремо)."""
+    return ", ".join("?" * len(values))
+
+
 def _like_pattern(text: Optional[str]) -> Optional[str]:
     """Шаблон для LIKE '%текст%' без урахування регістру. Символи %, _ і \\ у тексті
     екрануються, тому шукаються як звичайні. Порожній текст дає None (без умови)."""
@@ -424,11 +429,14 @@ def get_jobs(connection: sqlite3.Connection, order_id: int) -> List[PrintJob]:
     return [_row_to_job(row) for row in rows]
 
 
+# Колонки замовлення в порядку, який очікує _row_to_order (один рядок замість трьох копій).
+_ORDER_COLUMNS = "id, client_id, created_at, deadline, status, total_price, closed_at"
+
+
 def get_order(connection: sqlite3.Connection, order_id: int) -> Optional[Order]:
     """SELECT замовлення разом із його позиціями."""
     row = connection.execute(
-        "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
-        "FROM orders WHERE id = ?", (order_id,)
+        "SELECT " + _ORDER_COLUMNS + " FROM orders WHERE id = ?", (order_id,)
     ).fetchone()
     if row is None:
         return None
@@ -440,14 +448,9 @@ def get_order(connection: sqlite3.Connection, order_id: int) -> Optional[Order]:
 def get_orders(connection: sqlite3.Connection,
                status: Optional[str] = None) -> List[Order]:
     """SELECT замовлень (усіх або за статусом) разом з позиціями."""
-    if status is None:
-        rows = connection.execute(
-            "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
-            "FROM orders ORDER BY id").fetchall()
-    else:
-        rows = connection.execute(
-            "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
-            "FROM orders WHERE status = ? ORDER BY id", (status,)).fetchall()
+    rows = connection.execute(
+        "SELECT " + _ORDER_COLUMNS + " FROM orders "
+        "WHERE (? IS NULL OR status = ?) ORDER BY id", (status, status)).fetchall()
     orders = [_row_to_order(row) for row in rows]
     for order in orders:
         order.jobs = get_jobs(connection, order.id)
@@ -572,7 +575,6 @@ def update_order_deadline(connection: sqlite3.Connection, order: Order) -> None:
         raise ValueError("Термін виконання не може бути раніше дати створення.") from None
 
 
-CLOSING_STATUSES = ("delivered", "cancelled")
 
 
 def update_order_status(connection: sqlite3.Connection, order_id: int,
@@ -595,9 +597,9 @@ def update_order_status(connection: sqlite3.Connection, order_id: int,
     помилка. Так процес не може «перестрибнути» етап на застарілих даних.
     """
     check_transition(old_status, new_status)    # правила переходів (models.ALLOWED_TRANSITIONS)
-    if new_status in CLOSING_STATUSES and closed_at is None:
+    if new_status in CLOSED_CODES and closed_at is None:
         raise ValueError("Для завершення замовлення потрібна дата закриття.")
-    closed_value = closed_at.isoformat() if new_status in CLOSING_STATUSES else None
+    closed_value = closed_at.isoformat() if new_status in CLOSED_CODES else None
     try:
         with connection:
             cursor = connection.execute(
@@ -643,8 +645,8 @@ def delete_order(connection: sqlite3.Connection, order_id: int) -> None:
     """
     with connection:
         cursor = connection.execute(
-            "DELETE FROM orders WHERE id = ? AND status IN ('new', 'cancelled')",
-            (order_id,),
+            "DELETE FROM orders WHERE id = ? AND status IN (" + _placeholders(DELETABLE_CODES) + ")",
+            (order_id, *DELETABLE_CODES),
         )
         if cursor.rowcount == 1:
             return
@@ -665,7 +667,7 @@ def _require_editable_order(connection: sqlite3.Connection, order_id: int) -> No
     ).fetchone()
     if row is None:
         raise ValueError(f"Замовлення {order_id} не знайдено.")
-    if row["status"] != "new":
+    if not state_for(row["status"]).can_edit():
         raise ValueError("Замовлення вже в роботі, змінювати позиції не можна.")
 
 

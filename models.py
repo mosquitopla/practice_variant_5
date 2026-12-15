@@ -1,14 +1,22 @@
+"""Моделі предметної області: Client, PriceItem, PrintJob, Order.
+
+Класи відповідають діаграмі docs/class-diagram.png: ті самі атрибути,
+типи й методи. У цьому модулі лише предметна логіка (правила, розрахунки,
+відображення). Робота з базою даних винесена в database.py.
+"""
+
 import math
 import re
 from datetime import date, timedelta
 from typing import List, NamedTuple, Optional
 
-# Статуси замовлення (docs/requirements.md, BR-5) і правила переходів між ними
-# описані патерном State в order_states.py; тут вони доступні для решти програми.
-from order_states import (  # noqa: E402,F401
-    ALLOWED_TRANSITIONS, STATES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
-    STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NEW, STATUS_READY, check_transition,
-    is_transition_allowed, state_for,
+# Статуси замовлення (docs/requirements.md, BR-5) і правила переходів між ними описані
+# патерном State в order_states.py. Тут вони імпортуються й повторно експортуються,
+# щоб решта програми брала їх з models.
+from order_states import (  # noqa: F401
+    ALLOWED_TRANSITIONS, CLOSED_CODES, DELETABLE_CODES, EDITABLE_CODES, STATES,
+    STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW, STATUS_IN_PROGRESS, STATUS_LABELS,
+    STATUS_NEW, STATUS_READY, check_transition, is_transition_allowed, state_for,
 )
 
 # Категорії прайсу

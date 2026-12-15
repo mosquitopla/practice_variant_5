@@ -52,10 +52,12 @@ python main.py
 practice_variant_05/
 ├── main.py        # цикл програми та консольне меню
 ├── models.py      # класи Client, Order, PrintJob, PriceItem
-├── services.py    # функції програми (заглушки) і приклади об'єктів
+├── services.py    # діалоги меню (UC1-UC7): запитують дані, викликають models і database
+├── console_io.py  # введення й розбір значень (числа, дати, підтвердження)
 ├── database.py    # SQLite: підключення, створення таблиць, INSERT/SELECT, пошук
 ├── order_states.py # патерн State: стани замовлення
 ├── demo_data.py   # демонстраційні дані для перевірки пошуку (python demo_data.py)
+├── demo_models.py # приклади об'єктів без БД (python demo_models.py)
 ├── .gitignore
 ├── README.md
 └── docs/
@@ -70,6 +72,7 @@ practice_variant_05/
     ├── validation.md
     ├── search-check.md
     ├── design-pattern.md
+    ├── integration-check.md
     ├── schema.sql
     ├── use-case.png
     ├── class-diagram.png
@@ -116,5 +119,6 @@ practice_variant_05/
 - [x] День 12 — валідація введення, обробка помилок, `docs/validation.md`
 - [x] День 13 — пошук, фільтрація й сортування в SQL, демонстраційні дані (`python demo_data.py`), `docs/search-check.md`
 - [x] День 14 — патерн State для статусів замовлення (`order_states.py`), `docs/design-pattern.md`
+- [x] День 15 — перевірка структури, усунення дублювання, наскрізні сценарії, `docs/integration-check.md`
 
-Перевірка класів без бази даних: `python services.py`
+Перевірка класів без бази даних: `python demo_models.py`
