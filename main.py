@@ -64,8 +64,9 @@ def read_choice(items, input_func=input):
     if not raw:
         print("Помилка: порожній ввід. Введіть номер пункту меню.")
         return None
-    if not (raw.isascii() and raw.isdecimal()):
-        print(f"Помилка: '{raw}' не є номером пункту. Введіть ціле число від 0 до {len(items)}.")
+    if not (raw.isascii() and raw.isdecimal() and len(raw) <= 3):
+        shown = raw if raw.isprintable() and len(raw) <= 30 else repr(raw[:30])
+        print(f"Помилка: '{shown}' не є номером пункту. Введіть ціле число від 0 до {len(items)}.")
         return None
     choice = int(raw)
     if choice != EXIT_CHOICE and not 1 <= choice <= len(items):

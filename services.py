@@ -1,12 +1,14 @@
+import math
+import re
 from datetime import date, timedelta
 from typing import Optional
 
 import database
 from models import (
     CATEGORY_COLOR, CATEGORY_FORMAT, CATEGORY_LABELS, CATEGORY_PAPER,
-    PRICE_CATEGORIES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
+    COMMENT_MAX_LENGTH, PRICE_CATEGORIES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
     STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NEW, STATUS_READY,
-    Client, Order, PriceItem, PrintJob,
+    Client, Order, PriceItem, PrintJob, check_deadline_range, check_plain_text,
 )
 
 NOT_IMPLEMENTED_MESSAGE = "Функція буде реалізована пізніше."
@@ -21,21 +23,43 @@ def _ask(prompt: str) -> str:
     return input(prompt).strip()
 
 
+def _short(raw: str, limit: int = 30) -> str:
+    """Скорочує довгий ввід для повідомлення про помилку."""
+    text = raw if raw.isprintable() else repr(raw)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+_INT_RE = re.compile(r"-?[0-9]+")
+MAX_INT_DIGITS = 18          # більше не поміщається в INTEGER SQLite
+
+
 def _parse_int(raw: str) -> Optional[int]:
-    """Перетворює рядок на ціле число; при помилці виводить повідомлення і дає None."""
-    if not (raw.isascii() and raw.lstrip("-").isdecimal()):
-        print(f"Помилка: '{raw}' не є цілим числом.")
+    """Перетворює рядок на ціле число; при помилці виводить повідомлення і дає None.
+
+    Приймає лише ASCII-цифри з необов'язковим мінусом: «--1», «1e3», «١٢» відхиляються.
+    Занадто довгі числа відхиляються до перетворення, бо не вміщаються в INTEGER SQLite.
+    """
+    if not _INT_RE.fullmatch(raw):
+        print(f"Помилка: '{_short(raw)}' не є цілим числом.")
+        return None
+    if len(raw.lstrip("-")) > MAX_INT_DIGITS:
+        print("Помилка: число занадто велике.")
         return None
     return int(raw)
 
 
 def _parse_float(raw: str) -> Optional[float]:
-    """Перетворює рядок на число (кома або крапка); при помилці виводить повідомлення."""
-    try:
-        return float(raw.replace(",", "."))
-    except ValueError:
-        print(f"Помилка: '{raw}' не є числом.")
+    """Перетворює рядок на скінченне число (кома або крапка); при помилці виводить
+    повідомлення. NaN, inf, арабські цифри та екзотичні формати відхиляються."""
+    text = raw.replace(",", ".")
+    if not (raw.isascii() and re.fullmatch(r"-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]{1,3})?", text)):
+        print(f"Помилка: '{_short(raw)}' не є числом.")
         return None
+    value = float(text)
+    if not math.isfinite(value):
+        print("Помилка: число занадто велике.")
+        return None
+    return value + 0.0       # -0 стає 0
 
 
 def _ask_int(prompt: str) -> Optional[int]:
@@ -53,9 +77,11 @@ def _ask_date(prompt: str) -> Optional[date]:
         print("Операцію скасовано.")
         return None
     try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+            raise ValueError
         return date.fromisoformat(raw)
     except ValueError:
-        print(f"Помилка: '{raw}' не є датою у форматі РРРР-ММ-ДД (наприклад, 2026-12-31).")
+        print(f"Помилка: '{_short(raw)}' не є датою у форматі РРРР-ММ-ДД (наприклад, 2026-12-31).")
         return None
 
 
@@ -144,6 +170,7 @@ def create_order(connection) -> None:
     if deadline is None:
         return
     try:
+        check_deadline_range(deadline)
         order = Order(client_id=client_id, deadline=deadline)
         database.insert_order(connection, order)
     except ValueError as error:
@@ -229,7 +256,8 @@ def find_orders(connection) -> None:
     raw = _ask("Номер статусу для фільтра (Enter - показати всі): ")
     status = None
     if raw:
-        if not (raw.isascii() and raw.isdecimal() and 1 <= int(raw) <= len(FILTER_STATUSES)):
+        if not (raw.isascii() and raw.isdecimal() and len(raw) <= 3
+                and 1 <= int(raw) <= len(FILTER_STATUSES)):
             print(f"Помилка: введіть число від 1 до {len(FILTER_STATUSES)} або залиште порожнім.")
             return
         status = FILTER_STATUSES[int(raw) - 1]
@@ -612,9 +640,6 @@ NEXT_STEP_HINT = {
     STATUS_CANCELLED: "Замовлення скасовано й закрито; його можна видалити в розділі «Керування даними».",
 }
 
-COMMENT_MAX_LENGTH = 200
-
-
 def _print_process_result(connection, order: Order, headline: str) -> None:
     """Показує результат операції за даними, прочитаними з БД."""
     client = database.get_client(connection, order.client_id)
@@ -758,8 +783,11 @@ def close_order(connection) -> None:
         question = f"Скасувати замовлення #{order.id}? Цю дію не можна відмінити."
         headline = (f"замовлення #{order.id} скасовано "
                     f"(статус '{STATUS_LABELS[old_status]}' -> 'скасоване').")
-    if len(note) > COMMENT_MAX_LENGTH:
-        print(f"Помилка: текст задовгий (не більше {COMMENT_MAX_LENGTH} символів).")
+    try:
+        check_plain_text(note, "Причина скасування" if number == 2 else "Коментар",
+                         COMMENT_MAX_LENGTH)
+    except ValueError as error:
+        print(f"Помилка: {error}")
         return
 
     if not _confirm(question):

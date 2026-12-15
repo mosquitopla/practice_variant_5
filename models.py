@@ -5,7 +5,9 @@
 відображення). Робота з базою даних винесена в database.py.
 """
 
-from datetime import date
+import math
+import re
+from datetime import date, timedelta
 from typing import List, NamedTuple, Optional
 
 # Статуси замовлення (docs/requirements.md, BR-5)
@@ -79,6 +81,39 @@ CATEGORY_LABELS = {
 }
 
 
+# Обмеження на введені дані (docs/validation.md)
+NAME_MAX_LENGTH = 100          # ім'я клієнта, назва рядка прайсу, вид продукції
+EMAIL_MAX_LENGTH = 100
+COMMENT_MAX_LENGTH = 200       # коментар до видачі, причина скасування
+PHONE_MIN_DIGITS = 7
+PHONE_MAX_DIGITS = 15
+QUANTITY_MAX = 1_000_000       # найбільший тираж однієї позиції
+PRICE_MAX = 100_000.0          # найбільша ціна одиниці в прайсі
+MAX_DEADLINE_DAYS = 730        # термін не далі ніж 2 роки від створення
+
+_PHONE_RE = re.compile(r"\+?[0-9][0-9 ()\-]*")
+_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+")
+
+
+def check_plain_text(value: str, label: str, max_length: int) -> None:
+    """Текст без керівних символів (NUL, Esc, табуляції) і не довший за max_length."""
+    if not value.isprintable():
+        raise ValueError(f"{label} містить недопустимі (керівні) символи.")
+    if len(value) > max_length:
+        raise ValueError(f"{label} задовге (не більше {max_length} символів).")
+
+
+def check_deadline_range(deadline: date, created_at: Optional[date] = None) -> None:
+    """Термін не може бути надто далеким: не пізніше MAX_DEADLINE_DAYS від дати створення."""
+    created_at = created_at or date.today()
+    limit = created_at + timedelta(days=MAX_DEADLINE_DAYS)
+    if deadline > limit:
+        raise ValueError(
+            f"Термін виконання не може бути пізніше {limit.isoformat()} "
+            f"(не більше {MAX_DEADLINE_DAYS} днів від дати створення)."
+        )
+
+
 class StatusChange(NamedTuple):
     """Запис історії статусів замовлення (таблиця order_status_history).
 
@@ -104,11 +139,26 @@ class Client:
         self.email: Optional[str] = email
 
     def validate(self) -> None:
-        """Ім'я та телефон обов'язкові (BR-1)."""
+        """Ім'я та телефон обов'язкові (BR-1); телефон і email мають коректний формат."""
         if not self.name or not self.name.strip():
             raise ValueError("Ім'я клієнта не може бути порожнім.")
+        check_plain_text(self.name, "Ім'я клієнта", NAME_MAX_LENGTH)
         if not self.phone or not self.phone.strip():
             raise ValueError("Телефон клієнта не може бути порожнім.")
+        digits = sum(ch.isdigit() for ch in self.phone)
+        if (not _PHONE_RE.fullmatch(self.phone)
+                or not PHONE_MIN_DIGITS <= digits <= PHONE_MAX_DIGITS):
+            raise ValueError(
+                f"Телефон має містити від {PHONE_MIN_DIGITS} до {PHONE_MAX_DIGITS} цифр; "
+                "дозволені також +, пробіл, дужки та дефіс (наприклад, +380 50 111 22 33)."
+            )
+        if self.email is not None:
+            if (not self.email.isprintable() or not _EMAIL_RE.fullmatch(self.email)
+                    or len(self.email) > EMAIL_MAX_LENGTH):
+                raise ValueError(
+                    "Email має вигляд name@domain.com (без пробілів, не довше "
+                    f"{EMAIL_MAX_LENGTH} символів)."
+                )
 
     def __str__(self) -> str:
         text = f"Клієнт #{self.id}: {self.name}, тел. {self.phone}"
@@ -139,8 +189,14 @@ class PriceItem:
             )
         if not self.name or not self.name.strip():
             raise ValueError("Назва позиції прайсу не може бути порожньою.")
+        check_plain_text(self.name, "Назва позиції прайсу", NAME_MAX_LENGTH)
+        if (isinstance(self.unit_price, bool) or not isinstance(self.unit_price, (int, float))
+                or not math.isfinite(self.unit_price)):
+            raise ValueError("Ціна має бути скінченним числом.")
         if self.unit_price < 0:
             raise ValueError("Ціна не може бути від'ємною.")
+        if self.unit_price > PRICE_MAX:
+            raise ValueError(f"Ціна занадто велика (не більше {PRICE_MAX:.0f}).")
 
     def __str__(self) -> str:
         return f"{self.name}: {self.unit_price:.2f}"
@@ -171,9 +227,12 @@ class PrintJob:
         """Вид продукції обов'язковий; тираж - ціле число від 1 (BR-3)."""
         if not self.product_type or not self.product_type.strip():
             raise ValueError("Вкажіть вид продукції.")
+        check_plain_text(self.product_type, "Вид продукції", NAME_MAX_LENGTH)
         if isinstance(self.quantity, bool) or not isinstance(self.quantity, int) \
                 or self.quantity < 1:
             raise ValueError("Тираж має бути цілим числом не менше 1.")
+        if self.quantity > QUANTITY_MAX:
+            raise ValueError(f"Тираж занадто великий (не більше {QUANTITY_MAX}).")
 
     def calculate_price(self, paper: PriceItem, fmt: PriceItem, color: PriceItem) -> float:
         """Вартість = (папір + формат + кольоровість) x тираж (BR-4)."""
@@ -276,6 +335,7 @@ class Order:
             )
         if new_deadline < self.created_at:
             raise ValueError("Термін виконання не може бути раніше дати створення.")
+        check_deadline_range(new_deadline, self.created_at)
         self.deadline = new_deadline
 
     def can_delete(self) -> bool:
