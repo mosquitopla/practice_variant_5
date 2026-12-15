@@ -1,3 +1,14 @@
+"""Доступ до бази даних SQLite.
+
+Модуль відповідає за підключення, створення таблиць і SQL-запити
+(INSERT, SELECT, UPDATE). Предметні правила (валідація, розрахунок вартості,
+статуси) лишаються в models.py: сюди об'єкти приходять уже перевіреними,
+а з БД повертаються у вигляді об'єктів із models.py.
+
+Структура БД описана в docs/data-model.md; SQL-схема продубльована в
+docs/schema.sql.
+"""
+
 import os
 import sqlite3
 from datetime import date, datetime
@@ -108,6 +119,28 @@ DEFAULT_PRICES: List[Tuple[str, str, float]] = [
 # Підключення та створення таблиць
 # --------------------------------------------------------------------------
 
+def _ulower(value):
+    """Нижній регістр для будь-яких мов. Вбудований LIKE в SQLite не розрізняє
+    регістр лише в ASCII, тому для кирилиці («Іван» і «іван») потрібна власна функція."""
+    return None if value is None else str(value).casefold()
+
+
+_UK_ALPHABET = "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+
+
+def _collation_key(text: str) -> tuple:
+    """Ключ порівняння за українським алфавітом: цифри та латиниця йдуть перед
+    кирилицею, регістр не враховується. Звичайне порівняння кодів символів ставить
+    «і», «ї», «є», «ґ» після «я», тому для імен потрібен власний порядок."""
+    return tuple((1, _UK_ALPHABET.index(ch)) if ch in _UK_ALPHABET else (0, ord(ch))
+                 for ch in text.casefold())
+
+
+def _compare_uk(first: str, second: str) -> int:
+    a, b = _collation_key(first), _collation_key(second)
+    return (a > b) - (a < b)
+
+
 def get_connection(path=None) -> sqlite3.Connection:
     """Відкриває з'єднання з БД і вмикає перевірку зовнішніх ключів.
 
@@ -120,6 +153,10 @@ def get_connection(path=None) -> sqlite3.Connection:
     connection = sqlite3.connect(str(path))
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    # SQL-функція ulower(текст) для пошуку без урахування регістру (етап 13).
+    connection.create_function("ulower", 1, _ulower, deterministic=True)
+    # Сортування імен за українським алфавітом: ORDER BY name COLLATE UKR.
+    connection.create_collation("UKR", _compare_uk)
     return connection
 
 
@@ -237,6 +274,56 @@ def insert_client(connection: sqlite3.Connection, client: Client) -> int:
 def get_clients(connection: sqlite3.Connection) -> List[Client]:
     """SELECT усіх клієнтів."""
     rows = connection.execute("SELECT id, name, phone, email FROM clients ORDER BY id")
+    return [_row_to_client(row) for row in rows]
+
+
+# --------------------------------------------------------------------------
+# Пошук, фільтрація, сортування (етап 13). Усе виконується в SQL; текст
+# користувача передається лише параметрами, а колонка сортування береться
+# з білого списку, тому в запит не потрапляє нічого, що ввів користувач.
+# --------------------------------------------------------------------------
+
+CLIENT_SORTS = {"id": "id", "name": "name COLLATE UKR", "phone": "phone"}
+ORDER_SORTS = {
+    "id": "o.id",
+    "created": "o.created_at",
+    "deadline": "o.deadline",
+    "total": "o.total_price",
+    "client": "c.name COLLATE UKR",
+}
+
+_PHONE_DIGITS = "replace(replace(replace(replace(phone, ' ', ''), '-', ''), '(', ''), ')', '')"
+
+
+def _like_pattern(text: Optional[str]) -> Optional[str]:
+    """Шаблон для LIKE '%текст%' без урахування регістру. Символи %, _ і \\ у тексті
+    екрануються, тому шукаються як звичайні. Порожній текст дає None (без умови)."""
+    if text is None or not text.strip():
+        return None
+    folded = text.strip().casefold()
+    escaped = folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def search_clients(connection: sqlite3.Connection, text: Optional[str] = None,
+                   sort: str = "id", descending: bool = False) -> List[Client]:
+    """Клієнти, в імені, телефоні або email яких є text (без урахування регістру).
+    Телефон шукається і як записано, і без пробілів, дужок та дефісів
+    (запит «5011» знайде «+380 50 111 22 33»). Без text повертаються всі."""
+    if sort not in CLIENT_SORTS:
+        raise ValueError(f"Невідоме поле сортування '{sort}'.")
+    pattern = _like_pattern(text)
+    digits = _like_pattern("".join(ch for ch in text if ch not in " ()-")) if text else None
+    direction = "DESC" if descending else "ASC"
+    rows = connection.execute(
+        "SELECT id, name, phone, email FROM clients "
+        "WHERE (? IS NULL OR ulower(name) LIKE ? ESCAPE '\\' "
+        "       OR ulower(phone) LIKE ? ESCAPE '\\' "
+        "       OR " + _PHONE_DIGITS + " LIKE ? ESCAPE '\\' "
+        "       OR ulower(email) LIKE ? ESCAPE '\\') "
+        "ORDER BY " + CLIENT_SORTS[sort] + " " + direction + ", id ASC",
+        (pattern, pattern, pattern, digits, pattern),
+    ).fetchall()
     return [_row_to_client(row) for row in rows]
 
 
@@ -361,6 +448,37 @@ def get_orders(connection: sqlite3.Connection,
         rows = connection.execute(
             "SELECT id, client_id, created_at, deadline, status, total_price, closed_at "
             "FROM orders WHERE status = ? ORDER BY id", (status,)).fetchall()
+    orders = [_row_to_order(row) for row in rows]
+    for order in orders:
+        order.jobs = get_jobs(connection, order.id)
+    return orders
+
+
+def search_orders(connection: sqlite3.Connection, text: Optional[str] = None,
+                  status: Optional[str] = None, sort: str = "id",
+                  descending: bool = False) -> List[Order]:
+    """Замовлення за текстом, статусом і сортуванням (одним SELECT із JOIN).
+
+    text шукається без урахування регістру в імені клієнта та у видах продукції
+    позицій замовлення. status відбирає замовлення за статусом. Умови поєднуються
+    через І; порожні умови ігноруються. Позиції завантажуються для кожного
+    знайденого замовлення.
+    """
+    if sort not in ORDER_SORTS:
+        raise ValueError(f"Невідоме поле сортування '{sort}'.")
+    pattern = _like_pattern(text)
+    direction = "DESC" if descending else "ASC"
+    rows = connection.execute(
+        "SELECT o.id, o.client_id, o.created_at, o.deadline, o.status, "
+        "       o.total_price, o.closed_at "
+        "FROM orders o JOIN clients c ON c.id = o.client_id "
+        "WHERE (? IS NULL OR ulower(c.name) LIKE ? ESCAPE '\\' "
+        "       OR EXISTS (SELECT 1 FROM print_jobs j WHERE j.order_id = o.id "
+        "                  AND ulower(j.product_type) LIKE ? ESCAPE '\\')) "
+        "  AND (? IS NULL OR o.status = ?) "
+        "ORDER BY " + ORDER_SORTS[sort] + " " + direction + ", o.id ASC",
+        (pattern, pattern, pattern, status, status),
+    ).fetchall()
     orders = [_row_to_order(row) for row in rows]
     for order in orders:
         order.jobs = get_jobs(connection, order.id)

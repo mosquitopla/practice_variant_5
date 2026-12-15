@@ -29,12 +29,12 @@ def open_data_menu(connection) -> None:
 # Головне меню: (назва, функція(connection)). Нумерація починається з 1.
 MENU_ITEMS = [
     ("Додати клієнта", services.add_client),
-    ("Показати список клієнтів", services.show_clients),
+    ("Список і пошук клієнтів", services.show_clients),
     ("Створити замовлення", services.create_order),
     ("Додати позицію друку", services.add_print_job),
     ("Розрахувати вартість замовлення", services.calculate_cost),
     ("Виконання замовлення (в друк, готове)", services.change_order_status),
-    ("Знайти та переглянути замовлення", services.find_orders),
+    ("Пошук і перегляд замовлень", services.find_orders),
     ("Сформувати звіт", services.show_report),
     ("Керування даними (редагування, видалення)", open_data_menu),
     ("Завершення замовлення (видача, скасування)", services.close_order),

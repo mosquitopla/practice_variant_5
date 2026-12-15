@@ -6,7 +6,7 @@ from typing import Optional
 import database
 from models import (
     CATEGORY_COLOR, CATEGORY_FORMAT, CATEGORY_LABELS, CATEGORY_PAPER,
-    COMMENT_MAX_LENGTH, PRICE_CATEGORIES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
+    COMMENT_MAX_LENGTH, NAME_MAX_LENGTH, PRICE_CATEGORIES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
     STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NEW, STATUS_READY,
     Client, Order, PriceItem, PrintJob, check_deadline_range, check_plain_text,
 )
@@ -85,6 +85,52 @@ def _ask_date(prompt: str) -> Optional[date]:
         return None
 
 
+def _ask_search_text(prompt: str) -> Optional[str]:
+    """Текст пошуку: порожній рядок означає «без пошуку» (повертається ''); для
+    некоректного тексту (керівні символи, задовгий) виводиться помилка і дається None."""
+    raw = _ask(prompt)
+    try:
+        check_plain_text(raw, "Текст пошуку", NAME_MAX_LENGTH)
+    except ValueError as error:
+        print(f"Помилка: {error}")
+        return None
+    return raw
+
+
+def _ask_sort(options) -> Optional[tuple]:
+    """Запитує поле й напрям сортування. options: список (ключ, назва).
+    Повертає (ключ, за_спаданням) або None при некоректному виборі.
+    Порожній ввід: перше поле зі списку, за зростанням."""
+    menu = ", ".join(f"{i} - {label}" for i, (_, label) in enumerate(options, start=1))
+    raw = _ask(f"Сортувати за: {menu} (Enter - {options[0][1]}): ")
+    key = options[0][0]
+    if raw:
+        number = _parse_int(raw)
+        if number is None:
+            return None
+        if not 1 <= number <= len(options):
+            print(f"Помилка: оберіть число від 1 до {len(options)}.")
+            return None
+        key = options[number - 1][0]
+    raw = _ask("Напрям: 1 - за зростанням, 2 - за спаданням (Enter - за зростанням): ")
+    descending = False
+    if raw:
+        number = _parse_int(raw)
+        if number is None:
+            return None
+        if number not in (1, 2):
+            print("Помилка: оберіть 1 або 2.")
+            return None
+        descending = number == 2
+    return key, descending
+
+
+CLIENT_SORT_OPTIONS = [("id", "номером"), ("name", "іменем"), ("phone", "телефоном")]
+ORDER_SORT_OPTIONS = [("id", "номером"), ("created", "датою створення"),
+                      ("deadline", "терміном виконання"), ("total", "вартістю"),
+                      ("client", "іменем клієнта")]
+
+
 def _print_clients(clients) -> None:
     for client in clients:
         print(f"  {client}")
@@ -138,12 +184,24 @@ def add_client(connection) -> None:
 
 
 def show_clients(connection) -> None:
-    """Показати список клієнтів (SELECT з clients)."""
-    clients = database.get_clients(connection)
-    if not clients:
+    """Список клієнтів із пошуком за іменем, телефоном або email (без урахування
+    регістру) і сортуванням (SELECT з clients; пошук і сортування виконує SQL)."""
+    if not database.get_clients(connection):
         print("Список клієнтів порожній. Додайте клієнта через пункт 1.")
         return
-    print(f"=== Клієнти ({len(clients)}) ===")
+    text = _ask_search_text("Пошук за іменем, телефоном або email (Enter - усі): ")
+    if text is None:
+        return
+    chosen = _ask_sort(CLIENT_SORT_OPTIONS)
+    if chosen is None:
+        return
+    sort, descending = chosen
+    clients = database.search_clients(connection, text, sort, descending)
+    if not clients:
+        print(f"За запитом '{text}' клієнтів не знайдено.")
+        return
+    header = f"=== Клієнти ({len(clients)})"
+    print(header + (f", пошук '{text}' ===" if text else " ==="))
     _print_clients(clients)
 
 
@@ -251,6 +309,9 @@ FILTER_STATUSES = STATUS_FLOW + [STATUS_CANCELLED]
 
 def find_orders(connection) -> None:
     """UC6. Переглянути замовлення (SELECT з orders, print_jobs, clients)."""
+    text = _ask_search_text("Пошук за іменем клієнта або видом продукції (Enter - без пошуку): ")
+    if text is None:
+        return
     print("Статуси: " + ", ".join(
         f"{i}={STATUS_LABELS[s]}" for i, s in enumerate(FILTER_STATUSES, start=1)))
     raw = _ask("Номер статусу для фільтра (Enter - показати всі): ")
@@ -261,16 +322,31 @@ def find_orders(connection) -> None:
             print(f"Помилка: введіть число від 1 до {len(FILTER_STATUSES)} або залиште порожнім.")
             return
         status = FILTER_STATUSES[int(raw) - 1]
+    chosen = _ask_sort(ORDER_SORT_OPTIONS)
+    if chosen is None:
+        return
+    sort, descending = chosen
 
-    orders = database.get_orders(connection, status)
+    orders = database.search_orders(connection, text, status, sort, descending)
     if not orders:
+        conditions = []
+        if text:
+            conditions.append(f"текст '{text}'")
         if status:
-            print(f"Замовлень зі статусом '{STATUS_LABELS[status]}' немає.")
+            conditions.append(f"статус '{STATUS_LABELS[status]}'")
+        if conditions:
+            print("За умовами (" + ", ".join(conditions) + ") замовлень не знайдено.")
         else:
             print("Список замовлень порожній. Створіть замовлення через пункт 3.")
         return
     names = database.get_client_names(connection)
-    print(f"=== Замовлення ({len(orders)}) ===")
+    conditions = []
+    if text:
+        conditions.append(f"текст '{text}'")
+    if status:
+        conditions.append(f"статус '{STATUS_LABELS[status]}'")
+    shown = ", ".join(conditions) if conditions else "без фільтрів"
+    print(f"=== Замовлення ({len(orders)}): {shown} ===")
     for order in orders:
         _print_order(order, names, database.get_status_history(connection, order.id))
 
