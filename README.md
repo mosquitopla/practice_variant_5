@@ -54,6 +54,7 @@ practice_variant_05/
 ├── models.py      # класи Client, Order, PrintJob, PriceItem
 ├── services.py    # функції програми (заглушки) і приклади об'єктів
 ├── database.py    # SQLite: підключення, створення таблиць, INSERT/SELECT, пошук
+├── order_states.py # патерн State: стани замовлення
 ├── demo_data.py   # демонстраційні дані для перевірки пошуку (python demo_data.py)
 ├── .gitignore
 ├── README.md
@@ -68,11 +69,13 @@ practice_variant_05/
     ├── states.md
     ├── validation.md
     ├── search-check.md
+    ├── design-pattern.md
     ├── schema.sql
     ├── use-case.png
     ├── class-diagram.png
     ├── er-diagram.png
-    └── state-diagram.png
+    ├── state-diagram.png
+    └── pattern-diagram.png
 ```
 
 ## Меню програми
@@ -112,5 +115,6 @@ practice_variant_05/
 - [x] День 11 — стани замовлення, діаграма станів, перевірка переходів у моделі, БД і тригері, `docs/states.md`
 - [x] День 12 — валідація введення, обробка помилок, `docs/validation.md`
 - [x] День 13 — пошук, фільтрація й сортування в SQL, демонстраційні дані (`python demo_data.py`), `docs/search-check.md`
+- [x] День 14 — патерн State для статусів замовлення (`order_states.py`), `docs/design-pattern.md`
 
 Перевірка класів без бази даних: `python services.py`

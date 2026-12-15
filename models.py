@@ -1,72 +1,15 @@
-"""Моделі предметної області: Client, PriceItem, PrintJob, Order.
-
-Класи відповідають діаграмі docs/class-diagram.png: ті самі атрибути,
-типи й методи. У цьому модулі лише предметна логіка (правила, розрахунки,
-відображення). Робота з базою даних винесена в database.py.
-"""
-
 import math
 import re
 from datetime import date, timedelta
 from typing import List, NamedTuple, Optional
 
-# Статуси замовлення (docs/requirements.md, BR-5)
-STATUS_NEW = "new"
-STATUS_IN_PROGRESS = "in_progress"
-STATUS_READY = "ready"
-STATUS_DELIVERED = "delivered"
-STATUS_CANCELLED = "cancelled"
-
-# Допустимий ланцюжок переходів: нове -> у друці -> готове -> видане
-STATUS_FLOW = [STATUS_NEW, STATUS_IN_PROGRESS, STATUS_READY, STATUS_DELIVERED]
-
-STATUS_LABELS = {
-    STATUS_NEW: "нове",
-    STATUS_IN_PROGRESS: "у друці",
-    STATUS_READY: "готове",
-    STATUS_DELIVERED: "видане",
-    STATUS_CANCELLED: "скасоване",
-}
-
-# Таблиця дозволених переходів між статусами (docs/states.md, docs/state-diagram.png).
-# Це єдине джерело правил: на нього спираються Order.change_status,
-# database.update_order_status, а тригер у SQLite (database.SCHEMA) повторює її
-# на рівні БД. Переходу, якого немає в таблиці, не існує.
-ALLOWED_TRANSITIONS = {
-    STATUS_NEW: (STATUS_IN_PROGRESS, STATUS_CANCELLED),
-    STATUS_IN_PROGRESS: (STATUS_READY,),
-    STATUS_READY: (STATUS_DELIVERED,),
-    STATUS_DELIVERED: (),    # кінцевий стан
-    STATUS_CANCELLED: (),    # кінцевий стан
-}
-
-
-def is_transition_allowed(old_status: str, new_status: str) -> bool:
-    """True, якщо перехід old_status -> new_status є в таблиці дозволених."""
-    return new_status in ALLOWED_TRANSITIONS.get(old_status, ())
-
-
-def check_transition(old_status: str, new_status: str) -> None:
-    """Кидає ValueError з поясненням, якщо перехід недозволений."""
-    for status in (old_status, new_status):
-        if status not in ALLOWED_TRANSITIONS:
-            raise ValueError(f"Невідомий статус '{status}'.")
-    if old_status == new_status:
-        raise ValueError(f"Замовлення вже має статус '{STATUS_LABELS[old_status]}'.")
-    if is_transition_allowed(old_status, new_status):
-        return
-    targets = ALLOWED_TRANSITIONS[old_status]
-    if not targets:
-        raise ValueError(
-            f"Статус '{STATUS_LABELS[old_status]}' кінцевий: "
-            f"перехід у '{STATUS_LABELS[new_status]}' заборонений."
-        )
-    allowed = ", ".join(f"'{STATUS_LABELS[t]}'" for t in targets)
-    raise ValueError(
-        f"Перехід зі '{STATUS_LABELS[old_status]}' у '{STATUS_LABELS[new_status]}' "
-        f"заборонений. Дозволено: {allowed}."
-    )
-
+# Статуси замовлення (docs/requirements.md, BR-5) і правила переходів між ними
+# описані патерном State в order_states.py; тут вони доступні для решти програми.
+from order_states import (  # noqa: E402,F401
+    ALLOWED_TRANSITIONS, STATES, STATUS_CANCELLED, STATUS_DELIVERED, STATUS_FLOW,
+    STATUS_IN_PROGRESS, STATUS_LABELS, STATUS_NEW, STATUS_READY, check_transition,
+    is_transition_allowed, state_for,
+)
 
 # Категорії прайсу
 CATEGORY_PAPER = "paper"
@@ -289,22 +232,26 @@ class Order:
             created_at = date.today()
         if deadline < created_at:
             raise ValueError("Термін виконання не може бути раніше дати створення.")
-        if status not in STATUS_LABELS:
-            raise ValueError(f"Невідомий статус '{status}'.")
+        self._state = state_for(status)    # поточний стан (патерн State, order_states.py)
         self.id: Optional[int] = id
         self.client_id: int = client_id
         self.created_at: date = created_at
         self.deadline: date = deadline
-        self.status: str = status
         self.total_price: float = total_price
         # Дата закриття: ставиться при видачі або скасуванні, до того - None.
         self.closed_at: Optional[date] = closed_at
         # Позиції зберігаються в пам'яті разом із замовленням (у БД - таблиця print_jobs).
         self.jobs: List[PrintJob] = []
 
+    @property
+    def status(self) -> str:
+        """Код поточного статусу (його зберігає orders.status). Змінюється лише
+        переходами: change_status, complete, cancel."""
+        return self._state.code
+
     def can_edit(self) -> bool:
         """Позиції можна додавати лише у статусі 'нове' (BR-2)."""
-        return self.status == STATUS_NEW
+        return self._state.can_edit()
 
     def add_job(self, job: PrintJob) -> None:
         """Додає позицію до замовлення й перераховує суму (UC3)."""
@@ -329,9 +276,9 @@ class Order:
     def change_deadline(self, new_deadline: date) -> None:
         """Змінює термін виконання. Закрите (видане чи скасоване) замовлення
         змінювати не можна; термін не може бути раніше дати створення (BR-5)."""
-        if self.status in (STATUS_DELIVERED, STATUS_CANCELLED):
+        if self._state.is_closed():
             raise ValueError(
-                f"Замовлення зі статусом '{STATUS_LABELS[self.status]}' змінювати не можна."
+                f"Замовлення зі статусом '{self._state.label}' змінювати не можна."
             )
         if new_deadline < self.created_at:
             raise ValueError("Термін виконання не може бути раніше дати створення.")
@@ -341,7 +288,7 @@ class Order:
     def can_delete(self) -> bool:
         """Видалити можна лише нове або скасоване замовлення. Замовлення в роботі
         та виконані лишаються в обліку (історія, виручка)."""
-        return self.status in (STATUS_NEW, STATUS_CANCELLED)
+        return self._state.can_delete()
 
     def recalc_total(self) -> float:
         """Сума цін усіх позицій (UC4, BR-4)."""
@@ -349,22 +296,21 @@ class Order:
         return self.total_price
 
     def change_status(self, new_status: str) -> None:
-        """Єдина точка зміни статусу. Спершу перевіряється таблиця переходів
-        (ALLOWED_TRANSITIONS), потім умови конкретного переходу: у друк - лише з
-        позиціями (BR-2), видача - лише при збігу суми (BR-4). Для завершальних
-        статусів ставиться дата закриття."""
-        check_transition(self.status, new_status)
-        if new_status == STATUS_IN_PROGRESS:
-            self._check_ready_for_production()
-        if new_status == STATUS_DELIVERED:
-            self._check_total_matches_jobs()
-        self.status = new_status
-        if new_status in (STATUS_DELIVERED, STATUS_CANCELLED):
-            self.closed_at = date.today()
+        """Єдина точка зміни статусу: передає перехід поточному стану, який перевіряє
+        таблицю переходів і умови (у друк - лише з позиціями (BR-2), видача - лише
+        при збігу суми (BR-4))."""
+        self._state.transition_to(self, new_status)
 
     def allowed_next(self) -> tuple:
         """Статуси, у які замовлення може перейти з поточного."""
-        return ALLOWED_TRANSITIONS[self.status]
+        return self._state.allowed_next()
+
+    def _enter_state(self, state) -> None:
+        """Викликається станом після успішної перевірки переходу. Для кінцевих
+        станів (видане, скасоване) ставить дату закриття."""
+        self._state = state
+        if state.is_closed():
+            self.closed_at = date.today()
 
     def _check_ready_for_production(self) -> None:
         """Умови запуску замовлення в друк (BR-2, BR-4, BR-5)."""
@@ -388,47 +334,24 @@ class Order:
 
     def is_closed(self) -> bool:
         """Замовлення закрите: видане клієнту або скасоване. Далі воно не змінюється."""
-        return self.status in (STATUS_DELIVERED, STATUS_CANCELLED)
+        return self._state.is_closed()
 
     def complete(self) -> None:
         """Завершення процесу: видача готового замовлення клієнту (BR-5).
-
-        Видати можна лише замовлення зі статусом 'готове'. Повторна видача,
-        видача скасованого чи ще не готового замовлення відхиляється.
-        """
-        if self.status == STATUS_DELIVERED:
-            raise ValueError("Замовлення вже видане, повторно завершити його не можна.")
-        if self.status == STATUS_CANCELLED:
-            raise ValueError("Замовлення скасоване, видати його не можна.")
-        if self.status != STATUS_READY:
-            raise ValueError(
-                f"Видати можна лише готове замовлення. "
-                f"Зараз статус: '{STATUS_LABELS[self.status]}'."
-            )
-        self.change_status(STATUS_DELIVERED)
+        Правила (повторна видача, видача скасованого чи неготового замовлення
+        відхиляються) визначає поточний стан."""
+        self._state.deliver(self)
 
     def cancel(self) -> None:
         """Скасування за бізнес-правилом BR-5: лише замовлення зі статусом 'нове'.
-
-        Після початку друку замовлення вже не скасовується. Повторне скасування
-        та скасування виданого замовлення відхиляються.
-        """
-        if self.status == STATUS_CANCELLED:
-            raise ValueError("Замовлення вже скасоване, повторно скасувати його не можна.")
-        if self.status == STATUS_DELIVERED:
-            raise ValueError("Замовлення вже видане, скасувати його не можна.")
-        if self.status != STATUS_NEW:
-            raise ValueError(
-                f"Скасувати можна лише замовлення зі статусом 'нове'. "
-                f"Зараз статус: '{STATUS_LABELS[self.status]}' (друк уже розпочато)."
-            )
-        self.change_status(STATUS_CANCELLED)
+        Після початку друку, а також повторно скасувати не можна (визначає стан)."""
+        self._state.cancel(self)
 
     def __str__(self) -> str:
         return (f"Замовлення #{self.id}: клієнт #{self.client_id}, "
                 f"створено {self.created_at.isoformat()}, "
                 f"термін {self.deadline.isoformat()}, "
-                f"статус '{STATUS_LABELS[self.status]}', "
+                f"статус '{self._state.label}', "
                 f"позицій {len(self.jobs)}, вартість {self.total_price:.2f}"
                 + (f", закрито {self.closed_at.isoformat()}" if self.closed_at else ""))
 
