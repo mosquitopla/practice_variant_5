@@ -667,6 +667,8 @@ def change_order_status(connection) -> None:
 
     old_status = order.status
     next_status = STATUS_FLOW[STATUS_FLOW.index(old_status) + 1]
+    targets = ", ".join(f"'{STATUS_LABELS[t]}'" for t in order.allowed_next())
+    print(f"Дозволені переходи зі статусу '{STATUS_LABELS[old_status]}': {targets}.")
     print("Доступні дії:")
     print(f"  1. {STATUS_ACTION_LABELS[next_status]}")
     number = _ask_int(f"Дія {CANCEL_HINT}: ")

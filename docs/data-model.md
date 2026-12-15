@@ -1,8 +1,8 @@
 # Модель даних: система обліку замовлень друкарні
 
-Рівень складності: високий, 4 класи. ER-діаграма містить 4 пов'язані таблиці SQLite (вимога: не менше 3); на етапі 9 додано п'яту, `order_status_history` (див. розділ в кінці документа).
-
 ## 1. Класи предметної області
+
+Класи виділені з предметної області друкарні (див. `analysis.md`, `requirements.md`):
 
 | Клас | Що відображає |
 |------|---------------|
@@ -37,6 +37,7 @@
 | `deadline` | `date` | Термін виконання, не раніше `created_at` (BR-5) |
 | `status` | `str` | `new`, `in_progress`, `ready`, `delivered` або `cancelled` |
 | `total_price` | `float` | Загальна вартість, сума цін усіх позицій (BR-4) |
+| `closed_at` | `date \| None` | Дата закриття (видача або скасування, етап 10); для відкритих замовлень `None` |
 
 | Метод | Призначення |
 |-------|-------------|
@@ -44,7 +45,10 @@
 | `recalc_total() -> float` | Обчислює суму цін усіх позицій і оновлює `total_price` (UC4) |
 | `change_status(new_status: str) -> None` | Змінює статус за правилами послідовності; для `in_progress` перевіряє наявність позицій (UC5, BR-2, BR-5) |
 | `can_edit() -> bool` | Повертає `True`, якщо статус `new`, тобто позиції можна додавати (BR-2) |
-| `cancel() -> None` | Скасовує замовлення; можливо лише зі статусу `new` (BR-5) |
+| `cancel() -> None` | Скасовує замовлення; можливо лише зі статусу `new` (BR-5); встановлює `closed_at` |
+| `complete() -> None` | Видає готове замовлення клієнту (`ready → delivered`), встановлює `closed_at`; повторна видача відхиляється (етап 10) |
+| `allowed_next() -> tuple` | Статуси, у які можна перейти з поточного (етап 11) |
+| `is_closed() -> bool` | `True` для статусів `delivered` і `cancelled` |
 | `remove_job(job_id: int) -> PrintJob` | Прибирає позицію із замовлення (лише у статусі `new`) і перераховує суму (етап 8) |
 | `change_deadline(d: date) -> None` | Змінює термін виконання; закрите замовлення та дата раніше за створення відхиляються (етап 8) |
 | `can_delete() -> bool` | `True` для статусів `new` і `cancelled`: лише такі замовлення можна видалити (етап 8) |
@@ -169,6 +173,7 @@ CREATE TABLE orders (
     status      TEXT NOT NULL DEFAULT 'new'
                 CHECK (status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
     total_price REAL NOT NULL DEFAULT 0 CHECK (total_price >= 0),
+    closed_at   TEXT,
     CHECK (deadline >= created_at),
     FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
 );
@@ -218,3 +223,28 @@ CREATE INDEX idx_print_jobs_order ON print_jobs (order_id);
 | UC7 Сформувати звіт | `Order` | `orders` (SELECT з групуванням за статусом, сума `total_price`) |
 
 Усі чотири класи й чотири таблиці прямо випливають із предметної області друкарні (клієнт, замовлення, позиція друку з параметрами, прайс) і покривають усі сім варіантів використання та вісім функцій з першого етапу.
+
+## 6. Уточнення відносно попередніх етапів
+
+На першому етапі в `PrintJob` були текстові поля `format`, `paper_type`, `color_mode`. Під час проєктування БД їх замінено на зовнішні ключі `format_id`, `paper_id`, `color_id` до `price_items`, а також додано `unit_price`. Це усуває дублювання назв і помилки введення, а BR-3 («параметри лише з прайсу») стає частиною структури БД. Файли `analysis.md` та `README.md` оновлено відповідно.
+
+Етап 11: таблиця дозволених переходів статусу `ALLOWED_TRANSITIONS` (`models.py`), метод `Order.allowed_next()` і тригер `trg_orders_status_transition` у SQLite. Опис станів і переходів: `docs/states.md`, `docs/state-diagram.png`.
+
+Етап 10: до `Order` додано атрибут `closed_at` та методи `complete()`, `is_closed()`; до таблиць `orders` (`closed_at`) і `order_status_history` (`comment`) додано по колонці. Старі бази оновлюються автоматично. Опис: `docs/business-check.md`.
+
+Етап 8: до класів `Order` (`remove_job`, `change_deadline`, `can_delete`) і `PrintJob` (`update`) додано методи для редагування та видалення; діаграму класів оновлено. Опис операцій і правил цілісності: `docs/crud.md`.
+
+## 7. Етап 9: історія статусів замовлення
+
+Для основного бізнес-процесу (`docs/business-process.md`) додано таблицю `order_status_history`: кожна зміна статусу замовлення записується окремим рядком. Це реалізує «відстеження виконання» з теми варіанта.
+
+| Поле | Тип | Опис |
+|------|-----|------|
+| `id` | INTEGER, PK | Номер запису |
+| `order_id` | INTEGER, FK → `orders.id`, `ON DELETE CASCADE` | Замовлення; при його видаленні історія видаляється |
+| `old_status` | TEXT, NULL | Попередній статус; `NULL` для запису про створення замовлення |
+| `new_status` | TEXT NOT NULL | Новий статус, одне з допустимих значень (`CHECK`) |
+| `changed_at` | TEXT NOT NULL | Час зміни, `РРРР-ММ-ДД ГГ:ХХ:СС` |
+| `comment` | TEXT, NULL | Коментар до зміни: примітка до видачі або причина скасування (етап 10) |
+
+Зв'язок: `orders` 1 — N `order_status_history`. Запис додається в одній транзакції з `UPDATE orders` (зміна статусу) або `INSERT INTO orders` (створення). У коді запис представлено простим незмінним типом `StatusChange` (`NamedTuple` у `models.py`), а не п'ятим повноцінним класом, тому діаграма класів лишається з чотирма класами. Схема: `docs/schema.sql`, діаграма: `docs/er-diagram.png`.

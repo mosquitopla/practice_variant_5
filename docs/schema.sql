@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS orders (
     status      TEXT NOT NULL DEFAULT 'new'
                 CHECK (status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
     total_price REAL NOT NULL DEFAULT 0 CHECK (total_price >= 0),
+    closed_at   TEXT,
     CHECK (deadline >= created_at),
     FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
 );
@@ -55,8 +56,21 @@ CREATE TABLE IF NOT EXISTS order_status_history (
     new_status TEXT NOT NULL
                CHECK (new_status IN ('new', 'in_progress', 'ready', 'delivered', 'cancelled')),
     changed_at TEXT NOT NULL,
+    comment    TEXT,
     FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
 );
+
+-- Захист на рівні БД (етап 11): статус можна змінити лише за таблицею переходів
+-- models.ALLOWED_TRANSITIONS, навіть якщо UPDATE виконано повз програму.
+CREATE TRIGGER IF NOT EXISTS trg_orders_status_transition
+BEFORE UPDATE OF status ON orders
+WHEN NEW.status <> OLD.status AND NOT (
+       (OLD.status = 'new'         AND NEW.status IN ('in_progress', 'cancelled'))
+    OR (OLD.status = 'in_progress' AND NEW.status = 'ready')
+    OR (OLD.status = 'ready'       AND NEW.status = 'delivered'))
+BEGIN
+    SELECT RAISE(ABORT, 'Недозволений перехід статусу замовлення');
+END;
 
 CREATE INDEX IF NOT EXISTS idx_status_history_order ON order_status_history (order_id);
 CREATE INDEX IF NOT EXISTS idx_orders_client_id ON orders (client_id);

@@ -1,14 +1,3 @@
-"""Доступ до бази даних SQLite.
-
-Модуль відповідає за підключення, створення таблиць і SQL-запити
-(INSERT, SELECT, UPDATE). Предметні правила (валідація, розрахунок вартості,
-статуси) лишаються в models.py: сюди об'єкти приходять уже перевіреними,
-а з БД повертаються у вигляді об'єктів із models.py.
-
-Структура БД описана в docs/data-model.md; SQL-схема продубльована в
-docs/schema.sql.
-"""
-
 import os
 import sqlite3
 from datetime import date, datetime
@@ -17,6 +6,7 @@ from typing import Dict, List, Optional, Tuple
 
 from models import (
     CATEGORY_LABELS, STATUS_LABELS, Client, Order, PriceItem, PrintJob, StatusChange,
+    check_transition,
 )
 
 # Шлях до файлу БД. Можна змінити змінною середовища PRINTSHOP_DB (зручно для тестів).
@@ -82,6 +72,18 @@ CREATE TABLE IF NOT EXISTS order_status_history (
     comment    TEXT,
     FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE
 );
+
+-- Захист на рівні БД (етап 11): статус можна змінити лише за таблицею переходів
+-- models.ALLOWED_TRANSITIONS, навіть якщо UPDATE виконано повз програму.
+CREATE TRIGGER IF NOT EXISTS trg_orders_status_transition
+BEFORE UPDATE OF status ON orders
+WHEN NEW.status <> OLD.status AND NOT (
+       (OLD.status = 'new'         AND NEW.status IN ('in_progress', 'cancelled'))
+    OR (OLD.status = 'in_progress' AND NEW.status = 'ready')
+    OR (OLD.status = 'ready'       AND NEW.status = 'delivered'))
+BEGIN
+    SELECT RAISE(ABORT, 'Недозволений перехід статусу замовлення');
+END;
 
 CREATE INDEX IF NOT EXISTS idx_status_history_order ON order_status_history (order_id);
 CREATE INDEX IF NOT EXISTS idx_orders_client_id ON orders (client_id);
@@ -474,6 +476,7 @@ def update_order_status(connection: sqlite3.Connection, order_id: int,
     змінився (наприклад, іншим запуском програми), нічого не зміниться, і буде
     помилка. Так процес не може «перестрибнути» етап на застарілих даних.
     """
+    check_transition(old_status, new_status)    # правила переходів (models.ALLOWED_TRANSITIONS)
     if new_status in CLOSING_STATUSES and closed_at is None:
         raise ValueError("Для завершення замовлення потрібна дата закриття.")
     closed_value = closed_at.isoformat() if new_status in CLOSING_STATUSES else None

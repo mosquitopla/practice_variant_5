@@ -64,10 +64,12 @@ practice_variant_05/
     ├── crud.md
     ├── business-process.md
     ├── business-check.md
+    ├── states.md
     ├── schema.sql
     ├── use-case.png
     ├── class-diagram.png
-    └── er-diagram.png
+    ├── er-diagram.png
+    └── state-diagram.png
 ```
 
 ## Меню програми
@@ -104,6 +106,6 @@ practice_variant_05/
 - [x] Етап 8 — редагування та видалення (CRUD) з контролем зв'язків, `docs/crud.md`
 - [x] Етап 9 — бізнес-процес «виконання замовлення» (запуск у друк), історія статусів, `docs/business-process.md`
 - [x] Етап 10 — завершення (видача) і скасування замовлення, дата закриття, `docs/business-check.md`
-- [ ] Наступні етапи — окремий розрахунок вартості, звіт
+- [x] Етап 11 — стани замовлення, діаграма станів, перевірка переходів у моделі, БД і тригері, `docs/states.md`
 
 Перевірка класів без бази даних: `python services.py`

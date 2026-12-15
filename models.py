@@ -26,6 +26,46 @@ STATUS_LABELS = {
     STATUS_CANCELLED: "скасоване",
 }
 
+# Таблиця дозволених переходів між статусами (docs/states.md, docs/state-diagram.png).
+# Це єдине джерело правил: на нього спираються Order.change_status,
+# database.update_order_status, а тригер у SQLite (database.SCHEMA) повторює її
+# на рівні БД. Переходу, якого немає в таблиці, не існує.
+ALLOWED_TRANSITIONS = {
+    STATUS_NEW: (STATUS_IN_PROGRESS, STATUS_CANCELLED),
+    STATUS_IN_PROGRESS: (STATUS_READY,),
+    STATUS_READY: (STATUS_DELIVERED,),
+    STATUS_DELIVERED: (),    # кінцевий стан
+    STATUS_CANCELLED: (),    # кінцевий стан
+}
+
+
+def is_transition_allowed(old_status: str, new_status: str) -> bool:
+    """True, якщо перехід old_status -> new_status є в таблиці дозволених."""
+    return new_status in ALLOWED_TRANSITIONS.get(old_status, ())
+
+
+def check_transition(old_status: str, new_status: str) -> None:
+    """Кидає ValueError з поясненням, якщо перехід недозволений."""
+    for status in (old_status, new_status):
+        if status not in ALLOWED_TRANSITIONS:
+            raise ValueError(f"Невідомий статус '{status}'.")
+    if old_status == new_status:
+        raise ValueError(f"Замовлення вже має статус '{STATUS_LABELS[old_status]}'.")
+    if is_transition_allowed(old_status, new_status):
+        return
+    targets = ALLOWED_TRANSITIONS[old_status]
+    if not targets:
+        raise ValueError(
+            f"Статус '{STATUS_LABELS[old_status]}' кінцевий: "
+            f"перехід у '{STATUS_LABELS[new_status]}' заборонений."
+        )
+    allowed = ", ".join(f"'{STATUS_LABELS[t]}'" for t in targets)
+    raise ValueError(
+        f"Перехід зі '{STATUS_LABELS[old_status]}' у '{STATUS_LABELS[new_status]}' "
+        f"заборонений. Дозволено: {allowed}."
+    )
+
+
 # Категорії прайсу
 CATEGORY_PAPER = "paper"
 CATEGORY_FORMAT = "format"
@@ -249,29 +289,22 @@ class Order:
         return self.total_price
 
     def change_status(self, new_status: str) -> None:
-        """Статуси змінюються послідовно (BR-5); у друк - лише з позиціями (BR-2)."""
-        if new_status not in STATUS_FLOW:
-            raise ValueError(f"Невідомий статус '{new_status}'.")
-        if self.status not in STATUS_FLOW:
-            raise ValueError(
-                f"Зі статусу '{STATUS_LABELS[self.status]}' змінити статус не можна."
-            )
-        next_index = STATUS_FLOW.index(self.status) + 1
-        if next_index >= len(STATUS_FLOW):
-            raise ValueError("Замовлення вже видане, далі змінювати статус не можна.")
-        allowed = STATUS_FLOW[next_index]
-        if new_status != allowed:
-            raise ValueError(
-                f"Не можна перейти зі '{STATUS_LABELS[self.status]}' "
-                f"у '{STATUS_LABELS[new_status]}'. "
-                f"Допустимий наступний статус: '{STATUS_LABELS[allowed]}'."
-            )
+        """Єдина точка зміни статусу. Спершу перевіряється таблиця переходів
+        (ALLOWED_TRANSITIONS), потім умови конкретного переходу: у друк - лише з
+        позиціями (BR-2), видача - лише при збігу суми (BR-4). Для завершальних
+        статусів ставиться дата закриття."""
+        check_transition(self.status, new_status)
         if new_status == STATUS_IN_PROGRESS:
             self._check_ready_for_production()
         if new_status == STATUS_DELIVERED:
             self._check_total_matches_jobs()
-            self.closed_at = date.today()
         self.status = new_status
+        if new_status in (STATUS_DELIVERED, STATUS_CANCELLED):
+            self.closed_at = date.today()
+
+    def allowed_next(self) -> tuple:
+        """Статуси, у які замовлення може перейти з поточного."""
+        return ALLOWED_TRANSITIONS[self.status]
 
     def _check_ready_for_production(self) -> None:
         """Умови запуску замовлення в друк (BR-2, BR-4, BR-5)."""
@@ -329,8 +362,7 @@ class Order:
                 f"Скасувати можна лише замовлення зі статусом 'нове'. "
                 f"Зараз статус: '{STATUS_LABELS[self.status]}' (друк уже розпочато)."
             )
-        self.status = STATUS_CANCELLED
-        self.closed_at = date.today()
+        self.change_status(STATUS_CANCELLED)
 
     def __str__(self) -> str:
         return (f"Замовлення #{self.id}: клієнт #{self.client_id}, "
