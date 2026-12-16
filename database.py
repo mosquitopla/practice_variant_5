@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from models import (
     CATEGORY_LABELS, CLOSED_CODES, DELETABLE_CODES, STATUS_LABELS, Client, Order, PriceItem,
-    PrintJob, StatusChange, check_transition, state_for,
+    PrintJob, STATUS_DELIVERED, StatusChange, check_transition, state_for,
 )
 
 # Шлях до файлу БД. Можна змінити змінною середовища PRINTSHOP_DB (зручно для тестів).
@@ -486,6 +486,22 @@ def search_orders(connection: sqlite3.Connection, text: Optional[str] = None,
     for order in orders:
         order.jobs = get_jobs(connection, order.id)
     return orders
+
+
+def get_report(connection: sqlite3.Connection) -> dict:
+    """Дані звіту (UC7): кількість замовлень за кожним статусом і виручка.
+
+    Виручка - сума total_price лише за виданими замовленнями; скасовані та
+    незавершені до неї не входять. Статуси без замовлень повертаються з нулем.
+    """
+    counts = {code: 0 for code in STATUS_LABELS}
+    for row in connection.execute("SELECT status, COUNT(*) AS n FROM orders GROUP BY status"):
+        counts[row["status"]] = row["n"]
+    revenue = connection.execute(
+        "SELECT COALESCE(SUM(total_price), 0) FROM orders WHERE status = ?",
+        (STATUS_DELIVERED,),
+    ).fetchone()[0]
+    return {"counts": counts, "total": sum(counts.values()), "revenue": round(revenue, 2)}
 
 
 def get_client_names(connection: sqlite3.Connection) -> Dict[int, str]:

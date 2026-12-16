@@ -11,8 +11,6 @@ from models import (
     Client, Order, PriceItem, PrintJob, check_deadline_range, check_plain_text,
 )
 
-NOT_IMPLEMENTED_MESSAGE = "Функція буде реалізована пізніше."
-
 
 CLIENT_SORT_OPTIONS = [("id", "номером"), ("name", "іменем"), ("phone", "телефоном")]
 ORDER_SORT_OPTIONS = [("id", "номером"), ("created", "датою створення"),
@@ -348,7 +346,7 @@ def delete_client(connection) -> None:
         return
     orders_count = database.count_orders_for_client(connection, client.id)
     if orders_count > 0:
-        print(f"Помилка: клієнта видалити не можна: у нього є замовлення ({orders_count}). "
+        print(f"Помилка: Клієнта видалити не можна: у нього є замовлення ({orders_count}). "
               "Спочатку видаліть їх.")
         return
     if not confirm(f"Видалити {client}?"):
@@ -391,7 +389,7 @@ def delete_order(connection) -> None:
     if order is None:
         return
     if not order.can_delete():
-        print(f"Помилка: замовлення зі статусом '{STATUS_LABELS[order.status]}' видалити "
+        print(f"Помилка: Замовлення зі статусом '{STATUS_LABELS[order.status]}' видалити "
               "не можна: видаляти можна лише нові або скасовані.")
         return
     print(order)
@@ -552,21 +550,49 @@ def delete_price_item(connection) -> None:
 
 
 # --------------------------------------------------------------------------
-# Заглушки (будуть реалізовані на наступних етапах)
+# UC4. Розрахунок вартості та UC7. Звіт
 # --------------------------------------------------------------------------
 
-def _not_implemented(title: str) -> None:
-    print(f"[{title}] {NOT_IMPLEMENTED_MESSAGE}")
+def _item_name(connection, item_id) -> str:
+    item = database.get_price_item(connection, item_id) if item_id is not None else None
+    return item.name if item else "?"
 
 
 def calculate_cost(connection) -> None:
-    """UC4. Розрахувати вартість замовлення (окремий пункт меню)."""
-    _not_implemented("Розрахувати вартість замовлення")
+    """UC4. Розрахунок вартості замовлення: показує, з чого складається сума.
+
+    Нічого не змінює в БД. Вартість позиції = (папір + формат + кольоровість) x тираж
+    за цінами, збереженими в позиції; вартість замовлення = сума позицій (BR-4).
+    """
+    print("=== Розрахунок вартості замовлення ===")
+    order = _pick_order(connection)
+    if order is None:
+        return
+    if not order.jobs:
+        print(f"У замовленні #{order.id} ще немає позицій. Додайте їх через пункт 4.")
+        return
+    print(f"Замовлення #{order.id}, статус '{STATUS_LABELS[order.status]}'")
+    for number, job in enumerate(order.jobs, start=1):
+        print(f"  {number}. {job.product_type}: папір «{_item_name(connection, job.paper_id)}», "
+              f"формат {_item_name(connection, job.format_id)}, "
+              f"{_item_name(connection, job.color_id).lower()}")
+        print(f"     {job.unit_price:.2f} за одиницю x {job.quantity} шт. = {job.price:.2f}")
+    calculated = round(sum(job.price for job in order.jobs), 2)
+    print(f"Разом по замовленню: {calculated:.2f}")
+    if abs(calculated - order.total_price) > 0.005:
+        print(f"Увага: у БД збережена інша сума ({order.total_price:.2f}). "
+              "Перевірте дані замовлення.")
 
 
 def show_report(connection) -> None:
-    """UC7. Сформувати звіт."""
-    _not_implemented("Звіт")
+    """UC7. Звіт: кількість замовлень за статусами та виручка за видані."""
+    report = database.get_report(connection)
+    print("=== Звіт ===")
+    print(f"Усього замовлень: {report['total']}")
+    for code in STATUS_LABELS:
+        print(f"  {STATUS_LABELS[code]}: {report['counts'][code]}")
+    print(f"Виручка (видані замовлення): {report['revenue']:.2f}")
+    print("Скасовані й незавершені замовлення у виручку не входять.")
 
 
 # --------------------------------------------------------------------------
